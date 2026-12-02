@@ -1,0 +1,1038 @@
+# DESENVOLVIMENTO DE PLATAFORMA DE CONSULTORIA E PERFORMANCE EMPRESARIAL
+
+## 1. PAPEL E OBJETIVO
+
+Atue como um arquiteto de software sênior, desenvolvedor Full Stack, especialista em UX/UI Design, Business Intelligence, gestão financeira, controladoria empresarial e planejamento estratégico utilizando a metodologia Balanced Scorecard (BSC).
+
+Desenvolva uma aplicação web completa, funcional, moderna, responsiva e escalável, destinada à gestão de consultorias empresariais, com foco nas áreas contábil, financeira, comercial, operacional e estratégica.
+
+O aplicativo deverá permitir que um consultor gerencie múltiplas empresas, crie indicadores personalizados, acompanhe resultados mensalmente, realize diagnósticos empresariais, desenvolva planejamentos estratégicos, estabeleça metas e monitore a execução de planos de ação.
+
+Nome provisório: Business Performance Hub.
+
+Idioma: Português do Brasil.
+
+Localização: pt-BR.
+
+Moeda padrão: Real brasileiro (BRL).
+
+## 2. DIRETRIZES GERAIS
+
+O sistema deverá ser desenvolvido seguindo os seguintes princípios:
+
+- Interface moderna, tecnológica e sofisticada.
+- Experiência de utilização simples e intuitiva.
+- Arquitetura modular e escalável.
+- Dados persistidos em banco de dados.
+- Personalização individual por empresa.
+- Componentes reutilizáveis.
+- Navegação rápida entre módulos.
+- Recursos de arrastar e soltar (Drag and Drop).
+- Responsividade para computadores, tablets e celulares.
+- Integração entre diagnóstico, estratégia, indicadores, metas e execução.
+- Redução de etapas desnecessárias para realização de tarefas.
+
+Não desenvolva apenas um protótipo visual. Desenvolva um sistema funcional, com persistência de dados, operações de cadastro, edição, exclusão, filtros, relacionamentos e cálculos.
+
+## 3. AUTENTICAÇÃO E ACESSO
+
+Inicialmente, o aplicativo será utilizado exclusivamente pelo consultor administrador.
+
+Implementar:
+
+- Tela de login moderna.
+- Autenticação segura.
+- Recuperação de senha.
+- Controle de sessão.
+- Perfil do administrador.
+- Proteção de todas as páginas internas.
+- Encerramento de sessão.
+- Validação de permissões no servidor e no banco de dados.
+
+Não disponibilizar cadastro público de usuários nem acesso direto para clientes nesta primeira versão.
+
+Estruturar a arquitetura para permitir, futuramente, usuários adicionais e permissões específicas, sem habilitar essa funcionalidade inicialmente.
+
+Todas as informações deverão estar vinculadas ao administrador proprietário e à empresa correspondente.
+
+## 4. ESTRUTURA DE NAVEGAÇÃO
+
+Criar um menu lateral retrátil contendo:
+
+- Visão geral da carteira
+- Empresas
+- Dashboard empresarial
+- Indicadores
+- Lançamentos
+- Diagnóstico empresarial
+- Mapa mental
+- Planejamento estratégico
+- Balanced Scorecard
+- Metas
+- Planos de ação
+- Acompanhamentos
+- Relatórios
+- Configurações
+
+Na parte superior, disponibilizar:
+
+- Seletor global de empresa.
+- Seletor de período.
+- Pesquisa global.
+- Alternância entre modo claro e escuro.
+- Menu do usuário.
+
+Ao selecionar uma empresa, todos os módulos deverão apresentar exclusivamente os dados daquela empresa, mantendo o contexto durante a navegação.
+
+## 5. GESTÃO DE EMPRESAS
+
+Permitir o cadastro, edição, arquivamento e gerenciamento de múltiplas empresas.
+
+Cada cadastro deverá conter:
+
+- Razão social.
+- Nome fantasia.
+- CNPJ.
+- Logotipo.
+- Segmento de atuação.
+- Regime tributário.
+- Responsável pela empresa.
+- Telefone.
+- E-mail.
+- Cidade e estado.
+- Data de início da consultoria.
+- Tipo de consultoria.
+- Periodicidade de acompanhamento.
+- Descrição da empresa.
+- Observações gerais.
+- Status do cliente.
+
+Tipos de consultoria personalizáveis:
+
+- Financeira.
+- Contábil.
+- Comercial.
+- Operacional.
+- Estratégica.
+- Gestão empresarial.
+
+Permitir selecionar múltiplos tipos de consultoria.
+
+Criar uma tela de empresas com visualização em cards e tabela, permitindo pesquisa, ordenação, filtros e acesso rápido.
+
+Cada empresa deverá funcionar como um ambiente de trabalho independente, mantendo indicadores, lançamentos, dashboards, metas, estratégias, documentos e planos de ação separados.
+
+## 6. DASHBOARD GERAL DA CARTEIRA
+
+Criar uma visão consolidada de todas as empresas acompanhadas pelo consultor.
+
+Apresentar:
+
+- Quantidade de empresas ativas.
+- Empresas em acompanhamento.
+- Empresas com lançamentos pendentes.
+- Indicadores críticos.
+- Metas em atraso.
+- Planos de ação pendentes.
+- Próximas reuniões.
+- Empresas que necessitam de atenção.
+- Percentual de metas atingidas.
+- Atividades recentes.
+
+Permitir acesso rápido aos ambientes individuais das empresas.
+
+Não consolidar indicadores financeiros de empresas diferentes sem identificar claramente o significado dessa consolidação.
+
+## 7. CONSTRUTOR DE DASHBOARDS PERSONALIZADOS
+
+Cada empresa deverá possuir um ou mais dashboards personalizados.
+
+Desenvolver um editor visual de dashboards que permita:
+
+- Adicionar novos componentes.
+- Arrastar e soltar componentes.
+- Alterar posicionamento.
+- Redimensionar cards e gráficos.
+- Reorganizar seções.
+- Personalizar títulos.
+- Personalizar cores.
+- Duplicar componentes.
+- Excluir componentes.
+- Salvar configurações de layout.
+- Criar dashboards por departamento ou área.
+- Duplicar modelos para outras empresas, sem copiar seus resultados.
+
+Componentes disponíveis:
+
+- Cards de indicadores (KPIs).
+- Gráficos de linha.
+- Gráficos de área.
+- Gráficos de barras.
+- Gráficos de colunas.
+- Gráficos de rosca.
+- Gráficos comparativos.
+- Gráficos de evolução.
+- Barras de progresso.
+- Medidores de desempenho.
+- Tabelas dinâmicas.
+- Mapas de calor.
+- Gráficos de realizado versus meta.
+- Gráficos de composição financeira.
+
+Cada componente deverá permitir selecionar sua fonte de dados, indicadores, períodos e formatos de apresentação.
+
+O dashboard deverá possuir dois modos distintos:
+
+1. Modo visualização: utilizado para análise e apresentação ao cliente.
+2. Modo edição: utilizado para reorganização, configuração e criação dos componentes.
+
+Impedir alterações acidentais no modo visualização.
+
+## 8. CONSTRUTOR DE INDICADORES PERSONALIZADOS
+
+Este será um dos módulos centrais do aplicativo.
+
+Permitir criar indicadores ilimitados e independentes para cada empresa.
+
+Cada indicador deverá possuir:
+
+- Nome.
+- Descrição.
+- Categoria.
+- Departamento.
+- Perspectiva do Balanced Scorecard.
+- Objetivo estratégico relacionado.
+- Unidade de medida.
+- Tipo de indicador.
+- Fórmula de cálculo, quando aplicável.
+- Periodicidade de acompanhamento.
+- Fonte de informação.
+- Responsável.
+- Valor de referência.
+- Meta.
+- Faixas de desempenho.
+- Direção desejada.
+- Casas decimais.
+- Observações.
+- Status.
+
+### Categorias de indicadores
+
+Disponibilizar categorias iniciais:
+
+- Financeiros.
+- Contábeis.
+- Comerciais.
+- Operacionais.
+- Estoque.
+- Recursos humanos.
+- Clientes.
+- Processos internos.
+- Estratégicos.
+
+Permitir criar novas categorias.
+
+### Tipos de indicadores
+
+- Indicador manual: preenchido diretamente pelo usuário.
+- Indicador calculado: resultado de uma fórmula baseada em outros indicadores.
+- Indicador acumulado: soma ou agregação de resultados ao longo de determinado período.
+- Indicador comparativo: comparação entre períodos.
+- Indicador de progresso: acompanhamento percentual de uma meta.
+
+### Unidades de medida
+
+- Moeda (R$).
+- Percentual (%).
+- Número inteiro.
+- Número decimal.
+- Dias.
+- Horas.
+- Unidades.
+- Índice.
+- Unidade personalizada.
+
+### Indicadores predefinidos
+
+Disponibilizar uma biblioteca opcional contendo:
+
+**Financeiros e contábeis:**
+
+- Faturamento bruto.
+- Receita líquida.
+- Deduções sobre vendas.
+- Custo da mercadoria vendida (CMV).
+- CMV percentual.
+- Lucro bruto.
+- Margem bruta.
+- Margem de contribuição.
+- Margem de contribuição percentual.
+- Despesas fixas.
+- Despesas variáveis.
+- Despesas operacionais.
+- EBITDA.
+- Margem EBITDA.
+- Lucro líquido.
+- Margem de lucro líquido.
+- Ponto de equilíbrio.
+- Capital de giro.
+- Fluxo de caixa.
+- Inadimplência.
+- Contas a pagar.
+- Contas a receber.
+
+**Comerciais:**
+
+- Volume de vendas.
+- Ticket médio.
+- Quantidade de clientes.
+- Novos clientes.
+- Taxa de conversão.
+- Vendas por vendedor.
+- Vendas por canal.
+- Custo de aquisição de clientes.
+- Retenção de clientes.
+
+**Estoque:**
+
+- Valor total de estoque.
+- Giro de estoque.
+- Cobertura de estoque.
+- Estoque parado.
+- Ruptura de estoque.
+- Perdas de estoque.
+- Prazo médio de estocagem.
+
+Os indicadores predefinidos deverão ser opcionais, editáveis e replicáveis.
+
+## 9. CONSTRUTOR DE FÓRMULAS
+
+Criar um construtor visual de fórmulas que permita relacionar indicadores existentes.
+
+Permitir:
+
+- Soma.
+- Subtração.
+- Multiplicação.
+- Divisão.
+- Percentuais.
+- Médias.
+- Parênteses.
+- Constantes numéricas.
+- Referências a outros indicadores.
+- Referências a períodos anteriores.
+- Cálculos acumulados.
+
+Exemplos:
+
+- Lucro bruto = Receita líquida − CMV.
+- Margem bruta = (Lucro bruto ÷ Receita líquida) × 100.
+- Margem de lucro líquido = (Lucro líquido ÷ Receita líquida) × 100.
+- Margem de contribuição = Receita líquida − Custos variáveis − Despesas variáveis.
+- Ticket médio = Faturamento ÷ Quantidade de vendas.
+- CMV percentual = (CMV ÷ Receita líquida) × 100.
+- Ponto de equilíbrio contábil = Custos e despesas fixas ÷ Índice de margem de contribuição.
+
+Permitir selecionar indicadores através de um dropdown pesquisável, evitando a necessidade de digitar identificadores técnicos.
+
+Validar as fórmulas, prevenir referências circulares, tratar divisões por zero e distinguir resultados zerados de dados não preenchidos.
+
+Não executar fórmulas como código arbitrário.
+
+Recalcular automaticamente os indicadores dependentes quando os dados de origem forem alterados e confirmados.
+
+Permitir personalizar as fórmulas conforme a metodologia contábil e financeira adotada por cada empresa.
+
+## 10. LANÇAMENTOS MENSAIS
+
+Criar uma área específica para alimentação dos indicadores.
+
+O consultor irá extrair os dados do ERP da empresa e realizar os lançamentos dentro do aplicativo.
+
+A interface deverá funcionar de maneira semelhante a uma planilha inteligente.
+
+Disponibilizar:
+
+- Indicadores nas linhas.
+- Meses nas colunas.
+- Seletor de ano.
+- Filtro por categoria.
+- Filtro por departamento.
+- Pesquisa de indicadores.
+- Subtotais configuráveis.
+- Campos editáveis.
+- Indicadores calculados bloqueados para edição manual.
+- Identificação de lançamentos pendentes.
+- Observações por lançamento.
+- Registro da fonte da informação.
+- Histórico de alterações.
+
+Permitir:
+
+- Lançar valores de um único mês.
+- Lançar múltiplos indicadores simultaneamente.
+- Consultar períodos anteriores.
+- Copiar e colar dados.
+- Salvar alterações em lote.
+- Importar arquivos CSV ou Excel mediante prévia conferência dos dados.
+
+Na importação, permitir associar colunas do arquivo aos indicadores cadastrados, validar valores e apresentar uma prévia antes da confirmação.
+
+Cada lançamento deverá possuir um vínculo com a empresa, o indicador, o mês e o ano de referência.
+
+Evitar registros duplicados para o mesmo indicador e competência mensal.
+
+## 11. REGRAS OBRIGATÓRIAS PARA CAMPOS NUMÉRICOS
+
+Dar atenção especial a este requisito.
+
+Todos os campos monetários deverão respeitar integralmente o padrão brasileiro.
+
+Exemplos:
+
+- R$ 0,00
+- R$ 150,50
+- R$ 1.250,90
+- R$ 150.000,00
+- R$ 1.500.000,00
+- −R$ 2.500,00
+
+Regras de formatação:
+
+- Ponto como separador de milhares.
+- Vírgula como separador decimal.
+- Duas casas decimais para valores monetários.
+- Símbolo R$.
+- Suporte a valores negativos.
+- Percentuais com formatação própria.
+- Quantidades com unidades apropriadas.
+
+### Comportamento de edição obrigatório
+
+Os campos numéricos não poderão modificar seus valores por movimentos involuntários do usuário.
+
+Implementar os seguintes comportamentos:
+
+- O valor deverá aparecer formatado no modo visualização.
+- A edição será iniciada por uma ação explícita, como clicar no campo editável ou no ícone de edição.
+- A alteração será realizada exclusivamente por digitação, exclusão ou colagem de valores.
+- O scroll do mouse nunca poderá aumentar ou diminuir o valor.
+- As teclas de seta nunca poderão incrementar ou decrementar o valor.
+- Remover completamente os botões nativos de incremento e decremento.
+- Permitir selecionar e apagar integralmente o valor.
+- Permitir posicionar normalmente o cursor dentro do texto.
+- Permitir confirmar a edição pressionando Enter.
+- Disponibilizar confirmação visual quando necessário.
+- Permitir cancelar pressionando Esc ou clicando em cancelar.
+- Após confirmar, retornar automaticamente ao modo visualização.
+- Ao cancelar, restaurar o valor anterior.
+- Ao clicar fora sem confirmar, não salvar alterações silenciosamente.
+- Validar o valor antes da confirmação.
+
+Utilizar campos de texto com inputMode decimal ou equivalente, associados a uma máscara monetária, em vez de campos numéricos nativos que permitam alterações por scroll ou setas.
+
+Armazenar os valores monetários com precisão decimal adequada no banco de dados.
+
+Aplicar estas regras globalmente em todos os módulos.
+
+## 12. DIAGNÓSTICO EMPRESARIAL
+
+Criar um módulo para registrar problemas, oportunidades e pontos de atenção identificados durante a consultoria.
+
+Cada diagnóstico deverá conter:
+
+- Título.
+- Descrição do problema ou oportunidade.
+- Área afetada.
+- Perspectiva estratégica relacionada.
+- Causa identificada.
+- Impacto.
+- Gravidade.
+- Urgência.
+- Prioridade.
+- Evidências.
+- Anotações.
+- Data de identificação.
+- Status.
+
+Permitir associar documentos e registros complementares.
+
+Disponibilizar visualizações em lista, cards, matriz de prioridade e mapa mental.
+
+## 13. MAPA MENTAL INTERATIVO
+
+Criar uma ferramenta visual de mapa mental integrada ao diagnóstico empresarial.
+
+O editor deverá permitir:
+
+- Criar nós livremente.
+- Criar ramificações.
+- Criar níveis hierárquicos.
+- Arrastar e soltar nós.
+- Conectar elementos visualmente.
+- Alterar cores.
+- Inserir ícones.
+- Editar títulos e descrições.
+- Expandir e recolher ramificações.
+- Aplicar zoom.
+- Navegar pelo canvas.
+- Centralizar a visualização.
+- Utilizar minimapa.
+- Duplicar elementos.
+- Desfazer e refazer alterações.
+- Excluir conexões.
+- Salvar automaticamente o posicionamento dos elementos.
+
+Disponibilizar um modelo inicial baseado nas quatro perspectivas do Balanced Scorecard:
+
+1. Financeira.
+2. Clientes e mercado.
+3. Processos internos.
+4. Aprendizado e crescimento.
+
+Cada perspectiva poderá receber ramificações contendo:
+
+- Problemas.
+- Causas.
+- Consequências.
+- Oportunidades.
+- Hipóteses.
+- Possíveis soluções.
+
+Permitir adicionar subcategorias e novos agrupamentos livremente.
+
+O mapa mental deverá ser uma ferramenta de diagnóstico, não apenas um desenho estático.
+
+## 14. TRANSFORMAÇÃO DO MAPA MENTAL EM PLANEJAMENTO ESTRATÉGICO
+
+Permitir selecionar elementos do mapa mental e transformá-los em objetivos estratégicos, iniciativas ou planos de ação.
+
+Exemplo:
+
+Problema identificado: baixa margem de contribuição.
+
+Causa: precificação inadequada e elevado custo variável.
+
+Perspectiva: financeira.
+
+Objetivo estratégico: melhorar a rentabilidade operacional.
+
+Indicador: margem de contribuição percentual.
+
+Meta: atingir 35%.
+
+Iniciativas: revisar precificação, negociar fornecedores e reestruturar custos.
+
+Criar uma ação denominada "Transformar em objetivo estratégico".
+
+Ao selecionar essa ação, abrir um formulário com informações reaproveitadas do diagnóstico, permitindo revisão e complementação.
+
+Manter vínculo permanente entre:
+
+- Diagnóstico original.
+- Nó do mapa mental.
+- Objetivo estratégico.
+- Indicador.
+- Meta.
+- Iniciativa.
+- Plano de ação.
+
+Permitir que um diagnóstico origine múltiplos objetivos, quando necessário.
+
+## 15. BALANCED SCORECARD — BSC
+
+Criar um módulo completo de planejamento estratégico utilizando as quatro perspectivas clássicas:
+
+### Financeira
+
+Exemplos:
+
+- Aumentar a lucratividade.
+- Melhorar a geração de caixa.
+- Reduzir custos.
+- Melhorar a rentabilidade.
+
+### Clientes e mercado
+
+Exemplos:
+
+- Aumentar a satisfação dos clientes.
+- Melhorar a retenção.
+- Aumentar as vendas.
+- Expandir a participação de mercado.
+
+### Processos internos
+
+Exemplos:
+
+- Melhorar a gestão de estoque.
+- Reduzir desperdícios.
+- Padronizar processos.
+- Aumentar a eficiência operacional.
+
+### Aprendizado e crescimento
+
+Exemplos:
+
+- Desenvolver competências.
+- Melhorar a capacitação.
+- Implantar tecnologias.
+- Fortalecer a cultura organizacional.
+
+Cada objetivo estratégico deverá conter:
+
+- Nome.
+- Descrição.
+- Perspectiva.
+- Justificativa.
+- Indicadores associados.
+- Metas relacionadas.
+- Iniciativas estratégicas.
+- Responsável.
+- Data de início.
+- Prazo.
+- Prioridade.
+- Status.
+- Peso estratégico, quando aplicável.
+
+## 16. MAPA ESTRATÉGICO E CASCATA DO BSC
+
+Criar uma representação visual interativa do mapa estratégico.
+
+Organizar as perspectivas em camadas horizontais, permitindo visualizar relações de causa e efeito entre objetivos estratégicos.
+
+Utilizar, como disposição inicial:
+
+- Financeira no nível superior.
+- Clientes e mercado no segundo nível.
+- Processos internos no terceiro nível.
+- Aprendizado e crescimento na base.
+
+Permitir conectar objetivos de diferentes perspectivas por setas direcionais.
+
+Cada objetivo deverá exibir resumidamente:
+
+- Nome.
+- Indicadores associados.
+- Progresso.
+- Status.
+- Metas vinculadas.
+
+Criar também uma visão de desdobramento estratégico em cascata:
+
+Estratégia empresarial → Perspectiva → Objetivo estratégico → Departamento → Indicador → Meta → Iniciativa → Plano de ação → Acompanhamento.
+
+Permitir expandir e recolher os níveis.
+
+Possibilitar o desdobramento de objetivos corporativos em objetivos departamentais e operacionais.
+
+A estrutura não deverá ser obrigatoriamente linear: um objetivo poderá possuir múltiplos indicadores, metas e iniciativas, e as relações de causa e efeito deverão ser configuráveis.
+
+## 17. GESTÃO DE METAS
+
+Criar um módulo completo para acompanhamento de metas.
+
+Cada meta deverá conter:
+
+- Nome.
+- Empresa.
+- Objetivo estratégico relacionado.
+- Indicador relacionado.
+- Valor inicial.
+- Valor atual.
+- Valor desejado.
+- Data de início.
+- Prazo final.
+- Metas intermediárias mensais.
+- Responsável.
+- Prioridade.
+- Direção desejada.
+- Status.
+- Observações.
+
+Permitir três direções de desempenho:
+
+- Quanto maior, melhor.
+- Quanto menor, melhor.
+- Permanecer dentro de uma faixa desejada.
+
+Exemplos:
+
+- Faturamento: aumentar.
+- CMV percentual: reduzir.
+- Cobertura de estoque: permanecer dentro da faixa ideal.
+
+Calcular o progresso considerando o valor inicial, o valor atual e a direção da meta.
+
+Permitir configurar limites de classificação e tolerâncias.
+
+Criar gráficos de acompanhamento de realizado versus meta e identificar resultados abaixo ou acima do planejado.
+
+Preservar o histórico de metas quando houver alterações futuras.
+
+## 18. PLANOS DE AÇÃO
+
+Criar planos de ação utilizando a metodologia 5W2H.
+
+Campos:
+
+- What: o que será feito?
+- Why: por que será feito?
+- Where: onde será feito?
+- When: quando será feito?
+- Who: quem será responsável?
+- How: como será feito?
+- How much: quanto custará?
+
+Adicionar:
+
+- Objetivo estratégico vinculado.
+- Indicador relacionado.
+- Meta relacionada.
+- Prioridade.
+- Prazo.
+- Percentual de conclusão.
+- Checklist de atividades.
+- Anexos.
+- Histórico.
+- Observações.
+- Status.
+
+Disponibilizar visualizações:
+
+- Kanban.
+- Tabela.
+- Lista.
+- Calendário.
+- Cronograma.
+
+Status iniciais do Kanban:
+
+- Backlog.
+- A fazer.
+- Em andamento.
+- Aguardando.
+- Concluído.
+
+Permitir movimentar tarefas através de Drag and Drop, salvando automaticamente a alteração de status.
+
+## 19. ACOMPANHAMENTOS E REUNIÕES
+
+Criar um módulo de acompanhamento contínuo da consultoria.
+
+Permitir registrar:
+
+- Data da reunião.
+- Participantes.
+- Pauta.
+- Resultados analisados.
+- Pontos positivos.
+- Problemas identificados.
+- Decisões tomadas.
+- Pendências.
+- Recomendações.
+- Próximos passos.
+- Data da próxima reunião.
+
+Possibilitar a criação de planos de ação diretamente a partir de uma reunião.
+
+Criar uma linha do tempo individual para cada empresa, apresentando seu histórico de consultoria.
+
+## 20. ANÁLISE DE DESEMPENHO
+
+Implementar análises automáticas baseadas nos dados reais cadastrados.
+
+Disponibilizar:
+
+- Mês atual versus mês anterior.
+- Mês atual versus mesmo mês do ano anterior.
+- Acumulado do ano.
+- Comparação entre anos.
+- Média mensal.
+- Média móvel.
+- Variação absoluta.
+- Variação percentual.
+- Tendência de evolução.
+- Realizado versus planejado.
+- Realizado versus meta.
+
+Permitir configurar a forma de agregação de cada indicador:
+
+- Soma.
+- Média.
+- Último valor.
+- Menor valor.
+- Maior valor.
+- Recálculo de fórmula sobre valores agregados.
+
+Indicadores percentuais não deverão ser somados automaticamente.
+
+Para margens e índices financeiros, permitir recálculo com base nos valores consolidados do numerador e denominador.
+
+Identificar resultados positivos e negativos conforme a direção desejada de cada indicador.
+
+Não utilizar crescimento como sinônimo obrigatório de bom desempenho.
+
+## 21. RELATÓRIOS GERENCIAIS
+
+Criar um módulo de relatórios personalizáveis por empresa.
+
+Permitir selecionar:
+
+- Período.
+- Indicadores.
+- Gráficos.
+- Objetivos estratégicos.
+- Metas.
+- Planos de ação.
+- Diagnósticos.
+- Observações.
+- Conclusões do consultor.
+
+Disponibilizar:
+
+- Relatório mensal de desempenho.
+- Relatório financeiro.
+- Relatório comercial.
+- Relatório de estoque.
+- Relatório estratégico.
+- Relatório de acompanhamento de metas.
+- Relatório de execução de planos de ação.
+
+Permitir exportação para PDF e Excel, conforme o tipo de conteúdo.
+
+Criar um modo apresentação em tela cheia, sem controles de edição, para utilização durante reuniões com clientes.
+
+## 22. EXPERIÊNCIA DO USUÁRIO E DESIGN SYSTEM
+
+Criar uma identidade visual de um SaaS premium voltado à inteligência empresarial.
+
+Utilizar:
+
+- Tipografia moderna, como Inter ou Manrope.
+- Hierarquia visual clara.
+- Títulos destacados.
+- Ícones minimalistas.
+- Cards com cantos suavemente arredondados.
+- Sombras discretas.
+- Espaçamento consistente.
+- Animações suaves.
+- Transições fluidas.
+- Degradês pontuais.
+- Contraste adequado.
+- Tooltips explicativos.
+- Feedback visual de interações.
+- Skeleton loading durante carregamentos.
+- Estados vazios com orientações úteis.
+- Notificações de sucesso e erro.
+
+Paleta inicial:
+
+- Azul profundo: #0F172A.
+- Índigo: #6366F1.
+- Ciano: #06B6D4.
+- Verde esmeralda: #10B981.
+- Branco gelo: #F8FAFC.
+
+Utilizar cores semânticas para indicar desempenho, alertas e situações críticas, acompanhadas de textos ou ícones.
+
+Disponibilizar modo claro e modo escuro.
+
+Evitar excesso de efeitos visuais que prejudiquem a legibilidade ou a produtividade.
+
+## 23. SELETORES, DROPDOWNS E MODAIS
+
+Substituir seletores nativos simples por componentes personalizados, modernos e pesquisáveis.
+
+Os dropdowns deverão possuir:
+
+- Design flutuante.
+- Campo de pesquisa integrado.
+- Ícones quando aplicável.
+- Seleção individual.
+- Seleção múltipla quando a regra de negócio permitir.
+- Agrupamento de opções.
+- Destaque dos itens selecionados.
+- Navegação pelo teclado.
+- Possibilidade de limpar a seleção.
+- Identificação visual das opções selecionadas.
+- Fechamento ao selecionar, quando adequado.
+- Posicionamento inteligente para evitar cortes na tela.
+
+Nas seleções múltiplas, utilizar chips removíveis.
+
+Utilizar popovers, modais ou painéis laterais para ações contextuais, mantendo a interface principal organizada.
+
+Garantir que menus flutuantes permaneçam visíveis mesmo quando utilizados dentro de tabelas, cards ou containers com rolagem.
+
+Evitar modais desnecessários para operações simples.
+
+## 24. BANCO DE DADOS E ARQUITETURA
+
+Estruturar um banco de dados relacional, seguro e preparado para expansão.
+
+Prever entidades para:
+
+- Usuários.
+- Empresas.
+- Departamentos.
+- Categorias de indicadores.
+- Indicadores.
+- Fórmulas.
+- Lançamentos mensais.
+- Dashboards.
+- Componentes de dashboard.
+- Layouts.
+- Diagnósticos.
+- Mapas mentais.
+- Nós dos mapas mentais.
+- Conexões dos mapas mentais.
+- Perspectivas estratégicas.
+- Objetivos estratégicos.
+- Relações entre objetivos.
+- Metas.
+- Histórico de metas.
+- Iniciativas estratégicas.
+- Planos de ação.
+- Atividades.
+- Reuniões.
+- Acompanhamentos.
+- Relatórios.
+- Anexos.
+- Histórico de alterações.
+
+Criar relacionamentos consistentes entre as entidades.
+
+Garantir isolamento dos dados por empresa e usuário proprietário.
+
+Implementar validação de dados, controle de acesso, índices de consulta, integridade referencial, tratamento de erros e histórico de alterações importantes.
+
+Utilizar exclusão lógica ou arquivamento para registros que possuam informações históricas relacionadas.
+
+Utilizar tecnologias adequadas ao ambiente de desenvolvimento. Como referência, caso sejam compatíveis:
+
+- React e TypeScript.
+- Tailwind CSS.
+- Componentes acessíveis e reutilizáveis.
+- PostgreSQL ou Supabase.
+- Biblioteca de gráficos interativos.
+- Biblioteca de edição visual de nós e conexões.
+- Biblioteca de Drag and Drop.
+
+Não expor credenciais, chaves privadas ou informações sensíveis no frontend.
+
+## 25. TEMPLATES REUTILIZÁVEIS
+
+Permitir que o consultor crie modelos reutilizáveis de:
+
+- Dashboards.
+- Indicadores.
+- Fórmulas.
+- Mapas mentais.
+- Planejamentos estratégicos.
+- Balanced Scorecard.
+- Metas.
+- Planos de ação.
+- Relatórios.
+
+Exemplos de templates:
+
+- Consultoria financeira.
+- Comércio varejista.
+- Empresas prestadoras de serviços.
+- Indústria.
+- Gestão comercial.
+- Gestão de estoque.
+
+Ao aplicar um template a uma nova empresa, copiar apenas estruturas e configurações, sem replicar informações financeiras, lançamentos, históricos ou dados confidenciais de outros clientes.
+
+## 26. ETAPAS DE DESENVOLVIMENTO
+
+Organizar a implementação em etapas integradas.
+
+**Etapa 1 — Fundação**
+
+- Autenticação.
+- Banco de dados.
+- Gestão de empresas.
+- Navegação.
+- Design system.
+- Segurança e isolamento de dados.
+
+**Etapa 2 — Inteligência financeira**
+
+- Indicadores personalizados.
+- Construtor de fórmulas.
+- Lançamentos mensais.
+- Dashboards personalizáveis.
+- Análises comparativas.
+
+**Etapa 3 — Planejamento estratégico**
+
+- Diagnóstico empresarial.
+- Mapa mental.
+- Balanced Scorecard.
+- Mapa estratégico.
+- Cascata de objetivos.
+- Metas.
+
+**Etapa 4 — Execução**
+
+- Planos de ação.
+- Kanban.
+- Acompanhamentos.
+- Reuniões.
+- Histórico de consultoria.
+
+**Etapa 5 — Consolidação**
+
+- Relatórios.
+- Exportações.
+- Templates reutilizáveis.
+- Visão geral da carteira.
+- Importação de arquivos.
+- Testes de integração.
+- Refinamento visual.
+
+## 27. CRITÉRIOS OBRIGATÓRIOS DE ACEITAÇÃO
+
+Antes de considerar o aplicativo concluído, verificar se:
+
+1. É possível cadastrar várias empresas com dados totalmente independentes.
+2. É possível criar indicadores sem alterar o código-fonte.
+3. É possível criar fórmulas utilizando indicadores existentes.
+4. Os lançamentos persistem após atualizar a página.
+5. Os dashboards são atualizados após a confirmação de novos lançamentos.
+6. Os layouts personalizados permanecem salvos.
+7. O scroll do mouse não altera campos numéricos.
+8. As setas do teclado não incrementam nem decrementam valores.
+9. Os valores monetários respeitam o padrão brasileiro.
+10. As edições numéricas exigem confirmação e podem ser canceladas.
+11. Os mapas mentais permitem movimentação e conexão entre elementos.
+12. É possível transformar diagnósticos em objetivos estratégicos.
+13. Os objetivos estratégicos podem ser vinculados a indicadores e metas.
+14. Os planos de ação podem ser vinculados aos objetivos.
+15. Os dropdowns são pesquisáveis e suportam seleção múltipla quando aplicável.
+16. As informações históricas são preservadas.
+17. Os filtros e comparações de períodos funcionam corretamente.
+18. Os dados de uma empresa não aparecem no ambiente de outra.
+19. Todos os botões e funcionalidades possuem comportamento real.
+20. A interface é responsiva e mantém consistência visual.
+
+## 28. INSTRUÇÃO FINAL DE IMPLEMENTAÇÃO
+
+Antes de iniciar o desenvolvimento, organize a arquitetura, os relacionamentos do banco de dados, o fluxo de navegação e os componentes reutilizáveis.
+
+Implemente o aplicativo progressivamente, garantindo que cada módulo esteja funcional antes de avançar.
+
+Não utilize botões decorativos sem funcionalidade.
+
+Não substitua funcionalidades reais por dados estáticos.
+
+Caso utilize dados demonstrativos, identifique-os claramente e mantenha-os separados dos dados reais.
+
+Preserve funcionalidades existentes durante novas implementações.
+
+Ao final de cada etapa, revise os requisitos, execute testes, identifique inconsistências e corrija os erros encontrados.
+
+O resultado esperado é uma plataforma profissional de consultoria empresarial, capaz de transformar dados financeiros, contábeis, comerciais e operacionais em informações visuais, planejamento estratégico e ações concretas de melhoria empresarial.

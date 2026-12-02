@@ -1,0 +1,868 @@
+# ATUALIZAÇÃO DO SISTEMA — MAPA MENTAL AVANÇADO E SIMULADOR DE CENÁRIOS EMPRESARIAIS
+
+Atue como um desenvolvedor Full Stack sênior, arquiteto de software, especialista em UX/UI, Business Intelligence, controladoria, planejamento estratégico e modelagem financeira.
+
+Implemente as seguintes melhorias no aplicativo existente, preservando integralmente os módulos, dados, funcionalidades, relacionamentos e regras de negócio anteriormente estabelecidos.
+
+## 1. REESTRUTURAÇÃO DO MAPA MENTAL
+
+Transforme o módulo de mapa mental em um editor visual profissional, utilizando como referência de experiência de navegação, liberdade de criação e produtividade ferramentas como MindMeister, XMind, Miro e Whimsical.
+
+Não desenvolva o mapa mental como um conjunto de cards estáticos, formulários ou uma estrutura hierárquica rígida.
+
+Desenvolva um workspace visual interativo, imersivo e altamente produtivo, com liberdade de criação.
+
+### 1.1. Modo tela cheia
+
+Ao acessar um mapa mental, permitir entrar em um ambiente exclusivo de edição.
+
+Neste ambiente:
+
+- Ocultar o menu lateral principal.
+- Ocultar cabeçalhos desnecessários.
+- Maximizar a área útil de criação.
+- Disponibilizar modo tela cheia real, quando suportado pelo navegador.
+- Disponibilizar modo imersivo mesmo quando a API de tela cheia não estiver disponível.
+- Permitir sair da tela cheia e retornar ao sistema sem perder alterações.
+- Disponibilizar uma barra de ferramentas compacta e flutuante.
+- Manter controles de zoom e navegação discretos.
+- Permitir ocultar ou recolher os painéis de propriedades.
+- Priorizar o espaço disponível para construção do mapa.
+
+O mapa mental deverá ocupar praticamente toda a área disponível da tela.
+
+### 1.2. Canvas infinito
+
+Criar uma área de trabalho virtualmente ilimitada.
+
+Permitir:
+
+- Movimentação horizontal e vertical.
+- Zoom progressivo.
+- Zoom centralizado na posição do cursor.
+- Movimentação do canvas por meio do mouse.
+- Movimentação utilizando Espaço + arrastar.
+- Navegação por touchpad.
+- Gestos de zoom em dispositivos compatíveis.
+- Centralização automática.
+- Ajustar todos os tópicos à tela.
+- Centralizar no tópico selecionado.
+- Minimap de navegação.
+- Seleção de múltiplos elementos.
+- Seleção por área.
+- Movimentação individual ou em grupo.
+- Salvamento da posição dos elementos.
+- Salvamento da última posição de visualização e nível de zoom.
+
+O canvas não deverá possuir limites visuais rígidos que impeçam a expansão do mapa.
+
+### 1.3. Organização livre dos tópicos
+
+Permitir a criação de:
+
+- Tópicos centrais.
+- Tópicos principais.
+- Tópicos filhos.
+- Tópicos irmãos.
+- Subtópicos.
+- Ramificações independentes.
+- Tópicos flutuantes.
+- Anotações.
+- Conexões cruzadas.
+- Grupos de elementos.
+
+Não limitar a quantidade de níveis hierárquicos por uma regra artificial.
+
+Permitir criar múltiplos mapas mentais por empresa, com nomes, descrições e finalidades independentes.
+
+Disponibilizar uma estrutura em abas para alternar rapidamente entre mapas abertos da mesma empresa.
+
+### 1.4. Atalhos obrigatórios de teclado
+
+Implementar atalhos específicos para aumentar a velocidade de construção do mapa mental.
+
+**Tab:**
+
+Criar um novo tópico filho do tópico atualmente selecionado.
+
+O novo tópico deverá:
+
+- Ser conectado automaticamente ao tópico pai.
+- Ser posicionado automaticamente.
+- Entrar imediatamente em modo de edição.
+- Receber foco no campo de texto.
+- Permitir digitação imediata.
+
+**Enter:**
+
+Durante a edição, confirmar o texto do tópico atual.
+
+**Segundo Enter consecutivo:**
+
+Após confirmar o texto, pressionar Enter novamente deverá criar um novo tópico irmão, abaixo do tópico selecionado, no mesmo nível hierárquico.
+
+O novo tópico deverá entrar imediatamente em modo de edição.
+
+Quando o tópico já estiver selecionado e fora do modo de edição, Enter poderá criar diretamente um tópico irmão.
+
+A lógica deverá ser baseada no estado de edição, não em um intervalo de tempo entre os pressionamentos.
+
+**Shift + Enter:**
+
+Inserir quebra de linha dentro do texto do tópico, sem criar um novo elemento.
+
+**Shift + Tab:**
+
+Promover o tópico selecionado para um nível hierárquico superior, quando possível, mediante validação das conexões.
+
+**F2 ou duplo clique:**
+
+Editar o texto do tópico selecionado.
+
+**Delete:**
+
+Excluir o tópico selecionado quando estiver fora do modo de edição.
+
+Caso existam tópicos filhos, disponibilizar opções de excluir a ramificação inteira ou preservar os filhos, reorganizando sua hierarquia.
+
+**Ctrl + Z:**
+
+Desfazer a última alteração.
+
+**Ctrl + Shift + Z ou Ctrl + Y:**
+
+Refazer a alteração.
+
+**Ctrl + C:**
+
+Copiar o tópico ou conjunto de tópicos selecionados.
+
+**Ctrl + V:**
+
+Colar os elementos copiados, preservando suas configurações e conexões internas.
+
+**Ctrl + D:**
+
+Duplicar o tópico selecionado ou sua ramificação, conforme opção configurada.
+
+**F:**
+
+Alternar o modo de tela cheia ou imersivo quando não estiver editando um texto.
+
+**Esc:**
+
+Cancelar edição, fechar menu contextual ou desfazer seleção, respeitando a ordem dos elementos abertos.
+
+**Teclas direcionais:**
+
+Permitir navegar entre tópicos quando estiver fora do modo de edição e movimentar normalmente o cursor quando estiver digitando.
+
+Os atalhos deverão respeitar o contexto de foco da aplicação.
+
+Não interceptar comandos de digitação quando o usuário estiver utilizando campos de texto, formulários ou outras áreas do sistema, exceto os comandos explicitamente definidos para o editor.
+
+Disponibilizar uma janela de consulta rápida dos atalhos e permitir sua personalização futura.
+
+### 1.5. Criação por botões contextuais
+
+Ao selecionar ou passar o mouse sobre um tópico, apresentar pequenos botões de ação próximos ao elemento.
+
+Disponibilizar:
+
+- Botão de adição à frente do tópico: criar tópico filho.
+- Botão de adição abaixo do tópico: criar tópico irmão.
+- Botão de edição.
+- Botão de expansão ou recolhimento da ramificação.
+- Botão de opções adicionais.
+- Pontos de conexão para relacionamento com outros tópicos.
+
+Os botões deverão aparecer de maneira discreta, sem poluir o mapa.
+
+Os controles contextuais não deverão ocupar permanentemente espaço desnecessário.
+
+Em dispositivos com tela sensível ao toque, disponibilizar os controles mediante seleção do tópico.
+
+### 1.6. Posicionamento e organização automática
+
+Implementar dois modos de organização.
+
+**Modo automático:**
+
+- Distribuir os tópicos de maneira organizada.
+- Reorganizar ramificações ao criar novos elementos.
+- Evitar sobreposição de tópicos.
+- Ajustar automaticamente conexões.
+- Preservar espaçamentos consistentes.
+- Permitir distribuição equilibrada dos lados do mapa.
+
+**Modo livre:**
+
+- Permitir arrastar qualquer tópico.
+- Permitir posicionamento independente.
+- Preservar posições personalizadas.
+- Permitir mover ramificações completas.
+- Permitir alterar o tópico pai mediante arrastar e soltar.
+- Atualizar as conexões automaticamente.
+
+Não sobrescrever posições manuais quando um novo tópico for criado.
+
+Impedir relações hierárquicas circulares.
+
+Disponibilizar layouts iniciais:
+
+- Radial.
+- Horizontal para a direita.
+- Horizontal para a esquerda.
+- Bilateral.
+- Vertical.
+- Organograma.
+- Árvore hierárquica.
+- Livre.
+
+Permitir alternar entre layouts, com prévia ou possibilidade de desfazer a alteração.
+
+### 1.7. Personalização visual dos tópicos
+
+Permitir modificar:
+
+- Cor de fundo.
+- Cor do texto.
+- Cor da conexão.
+- Espessura da conexão.
+- Estilo da conexão.
+- Formato do tópico.
+- Tamanho.
+- Tipografia.
+- Ícones.
+- Emojis.
+- Imagens.
+- Etiquetas.
+- Prioridades.
+- Status.
+
+Disponibilizar conexões curvas, retas, ortogonais e tracejadas.
+
+As ramificações poderão herdar automaticamente a cor da categoria principal, permitindo personalização individual.
+
+O texto deverá ser editável diretamente dentro do tópico.
+
+Não exigir abertura de modal para editar informações simples.
+
+Ajustar automaticamente o tamanho do tópico ao conteúdo, respeitando limites configuráveis.
+
+### 1.8. Propriedades avançadas
+
+Cada tópico poderá possuir informações complementares, acessíveis por um painel lateral recolhível:
+
+- Descrição detalhada.
+- Anotações.
+- Categoria.
+- Perspectiva do BSC.
+- Tipo de elemento.
+- Prioridade.
+- Responsável.
+- Prazo.
+- Status.
+- Indicadores relacionados.
+- Metas relacionadas.
+- Documentos.
+- Links.
+- Evidências.
+- Planos de ação.
+
+Permitir classificar tópicos como:
+
+- Problema.
+- Causa.
+- Consequência.
+- Oportunidade.
+- Ideia.
+- Solução.
+- Objetivo estratégico.
+- Indicador.
+- Meta.
+- Iniciativa.
+- Ação.
+- Informação livre.
+
+A classificação deverá ser opcional. O usuário deverá poder construir livremente o mapa antes de estruturar as informações.
+
+### 1.9. Integração com Balanced Scorecard
+
+O mapa mental não deverá obrigar o usuário a iniciar pelas quatro perspectivas do BSC.
+
+Permitir duas formas de criação:
+
+- Mapa em branco, totalmente livre.
+- Mapa baseado em um template de Balanced Scorecard.
+
+Após realizar o diagnóstico, permitir classificar tópicos nas perspectivas:
+
+- Financeira.
+- Clientes e mercado.
+- Processos internos.
+- Aprendizado e crescimento.
+
+Disponibilizar uma ação contextual denominada "Transformar em".
+
+Opções:
+
+- Transformar em diagnóstico.
+- Transformar em objetivo estratégico.
+- Transformar em indicador.
+- Transformar em meta.
+- Transformar em iniciativa.
+- Transformar em plano de ação.
+
+Permitir selecionar múltiplos tópicos para gerar uma estrutura estratégica a partir deles.
+
+Manter o vínculo entre o tópico original e a entidade criada.
+
+Permitir visualizar a estrutura resultante no módulo Balanced Scorecard e na cascata estratégica.
+
+Não excluir ou substituir o mapa mental original durante a transformação.
+
+### 1.10. Barra de ferramentas flutuante
+
+Criar uma barra de ferramentas moderna, compacta e flutuante contendo:
+
+- Selecionar.
+- Movimentar.
+- Adicionar tópico.
+- Adicionar conexão.
+- Adicionar anotação.
+- Personalizar estilo.
+- Alterar layout.
+- Desfazer.
+- Refazer.
+- Pesquisar.
+- Exportar.
+- Tela cheia.
+
+Utilizar ícones minimalistas com tooltips e indicação dos atalhos correspondentes.
+
+Disponibilizar menus flutuantes pesquisáveis, com destaque visual para ações selecionadas.
+
+### 1.11. Salvamento, histórico e exportação
+
+Implementar:
+
+- Salvamento automático das alterações estruturais.
+- Indicador visual de salvamento.
+- Tratamento de falhas de conexão.
+- Histórico de versões.
+- Desfazer e refazer alterações.
+- Duplicação de mapas.
+- Arquivamento de mapas.
+- Exportação para PNG.
+- Exportação para PDF.
+- Exportação da estrutura hierárquica.
+- Exportação de tópicos para utilização no planejamento estratégico.
+
+Permitir exportar tanto a área visível quanto o mapa completo.
+
+Garantir que nenhuma alteração seja perdida ao trocar de aba, sair da tela cheia ou atualizar a página após a confirmação do salvamento.
+
+## 2. NOVO MÓDULO — SIMULADOR DE CENÁRIOS E IMPACTO EMPRESARIAL
+
+Criar um novo módulo no menu lateral denominado "Simulações".
+
+O objetivo será permitir que o consultor utilize os dados reais cadastrados em cada empresa para construir projeções, testar hipóteses, avaliar riscos e demonstrar impactos financeiros, comerciais e operacionais.
+
+O simulador deverá funcionar como uma ferramenta dinâmica de análise What-If.
+
+### 2.1. Seleção do cenário base
+
+Permitir selecionar:
+
+- Empresa.
+- Mês de referência.
+- Ano.
+- Período personalizado.
+- Último mês preenchido.
+- Média dos últimos três meses.
+- Média dos últimos seis meses.
+- Média dos últimos doze meses.
+- Acumulado do exercício.
+- Cenário previamente salvo.
+
+Carregar os indicadores reais correspondentes ao período selecionado, respeitando as regras de agregação de cada indicador.
+
+Exibir claramente a origem e a competência dos dados utilizados.
+
+Ao salvar uma simulação, armazenar uma versão dos dados utilizados como base, permitindo consultar a projeção posteriormente mesmo que os resultados reais sejam alterados.
+
+Disponibilizar uma ação explícita para atualizar a base da simulação com dados mais recentes.
+
+### 2.2. Seleção de indicadores para simulação
+
+Permitir selecionar qualquer indicador existente na empresa.
+
+Não restringir o simulador a indicadores financeiros predefinidos.
+
+Utilizar dropdowns modernos, flutuantes, pesquisáveis e com seleção múltipla.
+
+Exemplos:
+
+- Faturamento.
+- Receita líquida.
+- CMV.
+- CMV percentual.
+- Margem de contribuição.
+- Despesas fixas.
+- Despesas variáveis.
+- Estoque.
+- Preço médio.
+- Quantidade vendida.
+- Ticket médio.
+- Inadimplência.
+- Comissões.
+- Impostos.
+- Custos de produção.
+- Lucro operacional.
+- Lucro líquido.
+- Indicadores personalizados.
+
+Identificar visualmente quais indicadores são variáveis de entrada e quais são resultados calculados.
+
+### 2.3. Formas de alteração das variáveis
+
+Para cada indicador selecionado, permitir definir diferentes tipos de ajuste:
+
+- Aumento percentual.
+- Redução percentual.
+- Aumento em valor absoluto.
+- Redução em valor absoluto.
+- Substituição por um novo valor.
+- Alteração em pontos percentuais.
+- Definição de uma proporção sobre outro indicador.
+- Definição de uma meta de resultado.
+
+Exemplos:
+
+- Aumentar o faturamento em 10%.
+- Reduzir o CMV em R$ 15.000,00.
+- Reduzir despesas fixas em 8%.
+- Alterar o CMV de 45% para 40% da receita.
+- Aumentar a margem de contribuição em 3 pontos percentuais.
+- Projetar estoque no valor de R$ 250.000,00.
+- Aumentar o ticket médio em R$ 20,00.
+
+Diferenciar corretamente variações percentuais relativas de variações em pontos percentuais.
+
+Por exemplo, reduzir uma taxa de 40% em 10% resulta em 36%. Reduzir essa mesma taxa em 10 pontos percentuais resulta em 30%.
+
+### 2.4. Motor de cálculo e dependências
+
+Integrar o simulador ao construtor de fórmulas existente.
+
+Quando uma variável for alterada, recalcular automaticamente os indicadores dependentes dentro do cenário de simulação.
+
+Exemplo:
+
+Faturamento → Receita líquida → CMV → Lucro bruto → Margem de contribuição → Resultado operacional → Lucro líquido.
+
+As relações deverão respeitar exclusivamente as fórmulas e dependências configuradas para cada empresa.
+
+Não presumir que todos os custos ou despesas crescem proporcionalmente ao faturamento.
+
+Permitir classificar variáveis como:
+
+- Valor fixo.
+- Proporcional ao faturamento.
+- Proporcional ao volume de vendas.
+- Proporcional a outro indicador.
+- Variável independente.
+- Valor calculado por fórmula.
+- Variável com comportamento personalizado.
+
+Exemplo:
+
+Se o faturamento aumentar em 10%, o CMV poderá aumentar proporcionalmente, enquanto as despesas fixas permanecerão constantes, desde que essa seja a configuração escolhida.
+
+Implementar:
+
+- Ordem correta de recálculo.
+- Validação de fórmulas.
+- Identificação de dependências.
+- Prevenção de referências circulares.
+- Tratamento de divisão por zero.
+- Tratamento de dados ausentes.
+- Precisão decimal.
+- Identificação de fórmulas incompletas.
+- Prevenção de duplicidade de ajustes sobre a mesma variável.
+
+Se o usuário tentar alterar simultaneamente um indicador calculado e as variáveis que determinam seu resultado, apresentar as opções de resolução do conflito.
+
+Não substituir silenciosamente a fórmula de um indicador.
+
+### 2.5. Interface do simulador
+
+Criar um ambiente visual moderno dividido em três áreas principais.
+
+**Área esquerda — Configuração das variáveis**
+
+Apresentar:
+
+- Indicador.
+- Valor atual.
+- Tipo de ajuste.
+- Valor do ajuste.
+- Valor projetado.
+- Ativação ou desativação da variável.
+- Remoção da variável.
+- Adição de novas variáveis.
+
+Permitir reorganizar as variáveis por arrastar e soltar.
+
+**Área central — Resultados projetados**
+
+Apresentar:
+
+- Cards de indicadores.
+- Gráficos comparativos.
+- Demonstrativos financeiros.
+- Variações monetárias.
+- Variações percentuais.
+- Impactos positivos e negativos.
+- Realizado versus projetado.
+- Realizado versus meta.
+
+**Área direita — Análise de impacto**
+
+Apresentar:
+
+- Resultado atual.
+- Resultado projetado.
+- Impacto mensal.
+- Impacto anualizado.
+- Principais indicadores afetados.
+- Premissas utilizadas.
+- Alertas de inconsistência.
+- Metas atingidas no cenário.
+- Metas ainda não atingidas.
+
+Permitir recolher as áreas laterais para ampliar os resultados.
+
+Disponibilizar modo apresentação em tela cheia.
+
+### 2.6. Controle das alterações numéricas
+
+Aplicar integralmente as regras de edição numérica anteriormente estabelecidas.
+
+- Valores monetários em reais.
+- Separadores brasileiros.
+- Duas casas decimais para moeda.
+- Percentuais com formatação própria.
+- Digitação manual.
+- Confirmação com Enter ou botão de salvar.
+- Cancelamento com Esc.
+- Proibição de alterações por scroll do mouse.
+- Proibição de incremento ou decremento pelas teclas direcionais.
+- Ausência de controles nativos de incremento.
+- Retorno ao modo visualização após confirmação.
+
+Disponibilizar controles deslizantes opcionais para experimentação visual de cenários.
+
+Esses controles deverão alterar valores somente quando manipulados intencionalmente pelo usuário, sem responder ao scroll involuntário.
+
+Os campos de digitação deverão continuar independentes e protegidos contra alterações acidentais.
+
+Recalcular os resultados após a confirmação da edição manual ou durante a manipulação intencional dos controles de simulação.
+
+### 2.7. Comparativo entre resultados
+
+Criar uma tabela dinâmica contendo:
+
+- Nome do indicador.
+- Resultado real.
+- Resultado projetado.
+- Diferença absoluta.
+- Diferença percentual.
+- Diferença em pontos percentuais, quando aplicável.
+- Meta cadastrada.
+- Distância da meta.
+- Classificação do desempenho.
+
+Permitir adicionar e remover indicadores da visualização.
+
+Utilizar cores semânticas considerando a direção desejada de cada indicador.
+
+Por exemplo:
+
+- Aumento do lucro: potencialmente positivo.
+- Redução do CMV: potencialmente positiva.
+- Aumento da inadimplência: potencialmente negativo.
+- Redução excessiva do estoque: potencialmente negativa.
+
+Não considerar automaticamente todo aumento como positivo ou toda redução como negativa.
+
+### 2.8. Demonstrativo de resultado projetado
+
+Permitir construir um demonstrativo de resultado personalizado utilizando os indicadores existentes.
+
+Possibilitar uma estrutura como:
+
+- Faturamento bruto.
+- Deduções.
+- Receita líquida.
+- CMV.
+- Lucro bruto.
+- Despesas variáveis.
+- Margem de contribuição, quando compatível com a estrutura de custos.
+- Despesas fixas.
+- Despesas operacionais.
+- Resultado operacional.
+- Resultado financeiro.
+- Tributos sobre o lucro.
+- Lucro líquido.
+
+Permitir adicionar, excluir e reorganizar linhas.
+
+Permitir criar:
+
+- Subtotais.
+- Fórmulas.
+- Agrupamentos.
+- Análise vertical.
+- Análise horizontal.
+- Comparações entre realizado e projetado.
+
+Preservar a metodologia contábil adotada por cada empresa e evitar dupla contabilização de custos e despesas.
+
+Não apresentar lucro operacional como lucro líquido quando não existirem os dados necessários para o cálculo do lucro líquido.
+
+### 2.9. Gráficos de impacto
+
+Disponibilizar:
+
+- Gráficos de barras comparativas.
+- Gráficos de evolução.
+- Gráficos de composição.
+- Gráficos de margem.
+- Gráficos de sensibilidade.
+- Gráficos de ponto de equilíbrio.
+- Gráficos de realizado versus projetado.
+- Gráficos de cascata financeira (Waterfall).
+
+O gráfico Waterfall deverá demonstrar como cada alteração contribuiu para a diferença entre o resultado atual e o resultado projetado.
+
+Identificar a ordem de aplicação das alterações, pois a contribuição individual poderá depender da interação entre as variáveis.
+
+Garantir que a soma dos impactos apresentados corresponda à diferença total do resultado.
+
+### 2.10. Análise de sensibilidade
+
+Permitir analisar como diferentes alterações em uma ou duas variáveis afetam um indicador de resultado.
+
+Exemplo:
+
+Avaliar o impacto de diferentes combinações de crescimento do faturamento e redução do CMV sobre o resultado operacional.
+
+Disponibilizar:
+
+- Matriz de sensibilidade.
+- Mapa de calor.
+- Intervalos personalizados.
+- Incrementos configuráveis.
+- Destaque das melhores combinações.
+- Identificação de cenários deficitários.
+- Identificação de combinações que atingem a meta.
+
+### 2.11. Simulação reversa de metas
+
+Criar uma funcionalidade denominada "Qual resultado preciso alcançar?".
+
+Permitir selecionar um indicador de resultado, informar um valor desejado e escolher uma variável que poderá ser ajustada.
+
+O sistema deverá calcular, quando matematicamente possível, o valor necessário dessa variável para atingir o objetivo.
+
+Exemplos:
+
+- Quanto preciso faturar para atingir R$ 100.000,00 de lucro?
+- Quanto preciso reduzir o CMV para atingir uma margem de contribuição de 40%?
+- Quanto preciso reduzir minhas despesas para atingir o ponto de equilíbrio?
+- Qual ticket médio preciso alcançar para aumentar o faturamento em 20%?
+
+Utilizar métodos de resolução adequados às fórmulas existentes.
+
+Permitir informar limites mínimos e máximos das variáveis.
+
+Quando não houver solução possível, houver múltiplas soluções ou os dados forem insuficientes, informar claramente a situação.
+
+Não inventar valores ou apresentar resultados matematicamente inválidos.
+
+### 2.12. Projeções futuras
+
+Permitir projetar os resultados para:
+
+- Próximo mês.
+- Três meses.
+- Seis meses.
+- Doze meses.
+- Vinte e quatro meses.
+- Período personalizado.
+
+Disponibilizar diferentes comportamentos de projeção:
+
+- Valor mensal constante.
+- Crescimento percentual mensal composto.
+- Crescimento linear.
+- Crescimento sazonal.
+- Alteração pontual.
+- Alteração progressiva.
+- Ajustes personalizados por mês.
+
+Permitir configurar premissas mensais independentes para cada indicador.
+
+Diferenciar claramente projeção anualizada, que replica um resultado mensal, de projeção mês a mês com premissas variáveis.
+
+Para indicadores de estoque, saldo de caixa e outros indicadores de posição, não somar automaticamente os valores mensais.
+
+### 2.13. Gestão de cenários
+
+Permitir criar, salvar, editar, duplicar, comparar e arquivar diferentes cenários.
+
+Cada cenário deverá conter:
+
+- Nome.
+- Empresa.
+- Período base.
+- Data de criação.
+- Descrição.
+- Objetivo.
+- Premissas.
+- Indicadores selecionados.
+- Valores originais.
+- Ajustes realizados.
+- Resultados projetados.
+- Versão das fórmulas utilizadas.
+- Horizonte de projeção.
+- Observações.
+- Status.
+
+Disponibilizar modelos:
+
+- Conservador.
+- Realista.
+- Otimista.
+- Pessimista.
+- Redução de custos.
+- Crescimento de vendas.
+- Melhoria de rentabilidade.
+- Reestruturação financeira.
+- Personalizado.
+
+Permitir selecionar múltiplos cenários e compará-los simultaneamente.
+
+### 2.14. Integração com planejamento estratégico
+
+Permitir transformar os resultados de uma simulação em metas e planos de ação.
+
+Exemplo:
+
+Cenário simulado:
+
+- Reduzir o CMV de 45% para 40%.
+- Aumentar o faturamento em 10%.
+- Reduzir despesas fixas em 5%.
+
+A partir desse cenário, permitir gerar:
+
+- Objetivos estratégicos.
+- Metas de faturamento.
+- Metas de redução de CMV.
+- Metas de redução de despesas.
+- Indicadores de acompanhamento.
+- Iniciativas estratégicas.
+- Planos de ação.
+
+Disponibilizar uma função denominada "Transformar cenário em planejamento".
+
+Antes da confirmação, apresentar uma prévia de todas as metas, objetivos e ações que serão criados.
+
+Permitir selecionar apenas os elementos desejados.
+
+Manter o relacionamento com a simulação original.
+
+### 2.15. Integridade e isolamento dos dados
+
+Requisito crítico:
+
+Nenhuma alteração realizada no simulador poderá modificar automaticamente os lançamentos reais da empresa.
+
+Manter separação completa entre:
+
+- Dados realizados.
+- Dados projetados.
+- Metas.
+- Premissas.
+- Cenários simulados.
+
+As alterações deverão ocorrer em um ambiente de cálculo independente.
+
+A transformação de uma simulação em meta ou planejamento deverá exigir confirmação explícita.
+
+Mesmo após essa transformação, os resultados históricos reais deverão permanecer intactos.
+
+Garantir isolamento dos cenários por empresa e usuário proprietário.
+
+### 2.16. Exportação e apresentação
+
+Permitir gerar relatórios de simulação contendo:
+
+- Contexto da empresa.
+- Período analisado.
+- Dados reais.
+- Premissas utilizadas.
+- Variáveis alteradas.
+- Resultados projetados.
+- Gráficos comparativos.
+- Impactos mensais.
+- Impactos acumulados.
+- Análise de sensibilidade.
+- Metas sugeridas.
+- Recomendações do consultor.
+
+Disponibilizar exportação para PDF e Excel.
+
+Identificar claramente nos relatórios que os valores são projeções e não resultados efetivamente realizados.
+
+## 3. REQUISITOS DE IMPLEMENTAÇÃO E TESTES
+
+Antes de realizar alterações, analisar a arquitetura existente e identificar componentes, funções, fórmulas e estruturas que possam ser reaproveitados.
+
+Evitar duplicidade de lógica de negócio.
+
+Utilizar, quando compatível com a arquitetura atual, uma biblioteca especializada em editores de nós e conexões, como React Flow/XYFlow, associada a um mecanismo de organização automática.
+
+Para o simulador, criar um motor de cálculo reutilizável, integrado ao mecanismo de fórmulas já existente.
+
+Criar as tabelas e relacionamentos necessários por meio de migrações seguras, sem excluir dados existentes.
+
+Realizar testes dos seguintes requisitos:
+
+1. O mapa mental ocupa toda a área disponível no modo imersivo.
+2. É possível criar tópicos filhos utilizando Tab.
+3. É possível criar tópicos irmãos utilizando Enter após confirmar a edição.
+4. Os botões contextuais criam ramificações corretamente.
+5. O usuário consegue construir um mapa sem utilizar o mouse.
+6. Os tópicos podem ser posicionados livremente.
+7. O posicionamento manual permanece salvo.
+8. É possível desfazer e refazer alterações estruturais.
+9. O mapa pode ser transformado em planejamento estratégico.
+10. O simulador utiliza dados reais como cenário base.
+11. Qualquer indicador elegível pode ser utilizado na simulação.
+12. Indicadores dependentes são recalculados corretamente.
+13. Custos fixos não são alterados automaticamente pelo faturamento sem configuração explícita.
+14. Os resultados oficiais não são modificados pela simulação.
+15. Cenários podem ser salvos, duplicados e comparados.
+16. Os cálculos respeitam moeda, percentuais e unidades.
+17. As projeções podem ser transformadas em metas.
+18. Os campos numéricos não são modificados pelo scroll ou pelas setas.
+19. As projeções reversas tratam corretamente situações sem solução.
+20. Os relatórios distinguem resultados realizados de resultados projetados.
+
+Não considere a implementação concluída enquanto existirem controles sem funcionalidade, cálculos fictícios, erros de persistência ou alterações indevidas nos dados existentes.
+
+O resultado esperado é um ambiente profissional que permita diagnosticar empresas livremente, estruturar estratégias, simular decisões, avaliar consequências financeiras e transformar as melhores oportunidades em metas e ações concretas.

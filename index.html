@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="pt-BR" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('bph_theme');
+          if (saved === 'light') {
+            document.documentElement.classList.remove('dark');
+          } else {
+            document.documentElement.classList.add('dark');
+          }
+        } catch (e) {}
+        function isExternalExtensionError(filename, stack) {
+          var extPattern = /^(chrome|moz|safari|edge)-extension:\/\//i;
+          if (typeof filename === 'string' && extPattern.test(filename)) return true;
+          if (
+            typeof stack === 'string' &&
+            /(chrome|moz|safari|edge)-extension:\/\//i.test(stack) &&
+            stack.indexOf(window.location.origin) === -1
+          ) {
+            return true;
+          }
+          return false;
+        }
+        window.addEventListener(
+          'error',
+          function (event) {
+            var msg = typeof event.message === 'string' ? event.message : '';
+            var stack = event.error && typeof event.error.stack === 'string' ? event.error.stack : '';
+            if (
+              isExternalExtensionError(event.filename, stack) ||
+              msg.indexOf('ResizeObserver loop completed with undelivered notifications') !== -1 ||
+              msg.indexOf('ResizeObserver loop limit exceeded') !== -1
+            ) {
+              event.stopImmediatePropagation();
+              event.preventDefault();
+            }
+          },
+          true
+        );
+      })();
+    </script>
+    <title>Business Performance Hub — Plataforma de Consultoria e Performance Empresarial</title>
+    <meta name="description" content="Plataforma completa de consultoria empresarial, indicadores financeiros, Balanced Scorecard (BSC), diagnóstico, mapa mental, metas e planos de ação 5W2H." />
+    <meta property="og:title" content="Business Performance Hub" />
+    <meta property="og:description" content="Plataforma completa de consultoria empresarial, indicadores financeiros, Balanced Scorecard (BSC), diagnóstico, mapa mental, metas e planos de ação 5W2H." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" crossorigin="anonymous" />
+  </head>
+  <body class="bg-[#F7F6F2] text-[#0C0C0F] dark:bg-[#060608] dark:text-[#F5F5F7] antialiased selection:bg-[#D4AF37]/25 selection:text-[#8F6710] dark:selection:text-[#F3D98B]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

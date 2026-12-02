@@ -1,0 +1,683 @@
+import fs from 'fs';
+import path from 'path';
+import { DatabaseSync } from 'node:sqlite';
+import { env } from './env.ts';
+import {
+  evaluateFormula,
+  sortIndicatorsTopologically,
+} from '../src/utils/formulaEngine.ts';
+import {
+  runPhase1AdditiveMigrations,
+  runPhase2AdditiveMigrations,
+  runPhase3AdditiveMigrations,
+} from './migrations.ts';
+
+if (env.dbClient !== 'sqlite') {
+  throw new Error(
+    `BPH_DB_CLIENT="${env.dbClient}" ainda não está ativo. Mantenha BPH_DB_CLIENT=sqlite até a migração futura para PostgreSQL.`
+  );
+}
+
+export const DB_PATH = env.dbPath;
+const DB_PARENT_DIR = path.dirname(DB_PATH);
+if (!fs.existsSync(DB_PARENT_DIR)) {
+  fs.mkdirSync(DB_PARENT_DIR, { recursive: true });
+}
+
+export const db = new DatabaseSync(DB_PATH);
+
+db.exec('PRAGMA foreign_keys = ON;');
+db.exec('PRAGMA journal_mode = WAL;');
+
+export function initializeDatabase(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      recovery_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'ADMIN',
+      title TEXT DEFAULT 'Consultor Empresarial',
+      phone TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS companies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      legal_name TEXT NOT NULL,
+      trade_name TEXT NOT NULL,
+      cnpj TEXT DEFAULT '',
+      logo_url TEXT DEFAULT '',
+      segment TEXT DEFAULT '',
+      tax_regime TEXT DEFAULT 'Lucro Presumido',
+      contact_name TEXT DEFAULT '',
+      phone TEXT DEFAULT '',
+      email TEXT DEFAULT '',
+      city TEXT DEFAULT '',
+      state TEXT DEFAULT '',
+      consulting_start_date TEXT DEFAULT '',
+      consulting_types_json TEXT NOT NULL DEFAULT '[]',
+      monitoring_frequency TEXT DEFAULT 'Mensal',
+      description TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'ativo',
+      is_demo INTEGER NOT NULL DEFAULT 0,
+      mission TEXT DEFAULT '',
+      vision TEXT DEFAULT '',
+      values_text TEXT DEFAULT '',
+      archived_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_companies_owner ON companies(owner_id);
+
+    CREATE TABLE IF NOT EXISTS consulting_types (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      UNIQUE(owner_id, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS departments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      manager TEXT DEFAULT '',
+      UNIQUE(company_id, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS indicator_categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT '#6366F1',
+      UNIQUE(company_id, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS strategic_objectives (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      perspective TEXT NOT NULL DEFAULT 'financeira',
+      department TEXT DEFAULT 'Diretoria',
+      justification TEXT DEFAULT '',
+      owner_name TEXT DEFAULT '',
+      start_date TEXT DEFAULT '',
+      due_date TEXT DEFAULT '',
+      priority TEXT NOT NULL DEFAULT 'alta',
+      status TEXT NOT NULL DEFAULT 'em_andamento',
+      weight REAL NOT NULL DEFAULT 1,
+      diagnostic_id INTEGER DEFAULT NULL,
+      mind_map_node_id TEXT DEFAULT NULL,
+      parent_objective_id INTEGER DEFAULT NULL,
+      initiatives_json TEXT NOT NULL DEFAULT '[]',
+      archived_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_objectives_company ON strategic_objectives(company_id);
+
+    CREATE TABLE IF NOT EXISTS objective_relations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      source_objective_id INTEGER NOT NULL REFERENCES strategic_objectives(id) ON DELETE CASCADE,
+      target_objective_id INTEGER NOT NULL REFERENCES strategic_objectives(id) ON DELETE CASCADE,
+      description TEXT DEFAULT '',
+      UNIQUE(company_id, source_objective_id, target_objective_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS indicators (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      category TEXT NOT NULL DEFAULT 'Financeiros',
+      department TEXT DEFAULT 'Financeiro',
+      perspective TEXT NOT NULL DEFAULT 'financeira',
+      objective_id INTEGER DEFAULT NULL REFERENCES strategic_objectives(id) ON DELETE SET NULL,
+      unit TEXT NOT NULL DEFAULT 'currency',
+      custom_unit TEXT DEFAULT '',
+      type TEXT NOT NULL DEFAULT 'manual',
+      formula TEXT DEFAULT '',
+      aggregation TEXT NOT NULL DEFAULT 'sum',
+      frequency TEXT NOT NULL DEFAULT 'mensal',
+      source TEXT DEFAULT '',
+      owner_name TEXT DEFAULT '',
+      reference_value REAL DEFAULT NULL,
+      target_value REAL DEFAULT NULL,
+      target_range_min REAL DEFAULT NULL,
+      target_range_max REAL DEFAULT NULL,
+      performance_bands_json TEXT NOT NULL DEFAULT '{}',
+      direction TEXT NOT NULL DEFAULT 'higher_better',
+      decimals INTEGER NOT NULL DEFAULT 2,
+      notes TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'ativo',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(company_id, code)
+    );
+    CREATE INDEX IF NOT EXISTS idx_indicators_company ON indicators(company_id);
+
+    CREATE TABLE IF NOT EXISTS monthly_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      indicator_id INTEGER NOT NULL REFERENCES indicators(id) ON DELETE CASCADE,
+      year INTEGER NOT NULL,
+      month INTEGER NOT NULL,
+      value REAL DEFAULT NULL,
+      source TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      is_calculated INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(company_id, indicator_id, year, month)
+    );
+    CREATE INDEX IF NOT EXISTS idx_entries_company_year ON monthly_entries(company_id, year);
+
+    CREATE TABLE IF NOT EXISTS entry_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      indicator_id INTEGER NOT NULL REFERENCES indicators(id) ON DELETE CASCADE,
+      year INTEGER NOT NULL,
+      month INTEGER NOT NULL,
+      old_value REAL DEFAULT NULL,
+      new_value REAL DEFAULT NULL,
+      changed_by TEXT NOT NULL DEFAULT 'Consultor',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS dashboards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      department TEXT DEFAULT 'Executivo',
+      description TEXT DEFAULT '',
+      widgets_json TEXT NOT NULL DEFAULT '[]',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_dashboards_company ON dashboards(company_id);
+
+    CREATE TABLE IF NOT EXISTS diagnostics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      kind TEXT NOT NULL DEFAULT 'problema',
+      area TEXT DEFAULT 'Financeiro',
+      perspective TEXT NOT NULL DEFAULT 'financeira',
+      cause TEXT DEFAULT '',
+      impact INTEGER NOT NULL DEFAULT 3,
+      gravity INTEGER NOT NULL DEFAULT 3,
+      urgency INTEGER NOT NULL DEFAULT 3,
+      priority TEXT NOT NULL DEFAULT 'alta',
+      evidences TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      identified_date TEXT NOT NULL DEFAULT (date('now')),
+      status TEXT NOT NULL DEFAULT 'aberto',
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      mind_map_node_id TEXT DEFAULT NULL,
+      archived_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_diagnostics_company ON diagnostics(company_id);
+
+    CREATE TABLE IF NOT EXISTS mind_maps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL DEFAULT 'Mapa Mental de Diagnóstico BSC',
+      nodes_json TEXT NOT NULL DEFAULT '[]',
+      edges_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_mindmaps_company ON mind_maps(company_id);
+
+    CREATE TABLE IF NOT EXISTS goals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      objective_id INTEGER DEFAULT NULL REFERENCES strategic_objectives(id) ON DELETE SET NULL,
+      indicator_id INTEGER DEFAULT NULL REFERENCES indicators(id) ON DELETE SET NULL,
+      initial_value REAL NOT NULL DEFAULT 0,
+      current_value REAL DEFAULT NULL,
+      target_value REAL NOT NULL DEFAULT 0,
+      range_min REAL DEFAULT NULL,
+      range_max REAL DEFAULT NULL,
+      tolerance_percent REAL NOT NULL DEFAULT 10,
+      start_date TEXT DEFAULT '',
+      due_date TEXT DEFAULT '',
+      monthly_targets_json TEXT NOT NULL DEFAULT '{}',
+      owner_name TEXT DEFAULT '',
+      priority TEXT NOT NULL DEFAULT 'alta',
+      direction TEXT NOT NULL DEFAULT 'higher_better',
+      status TEXT NOT NULL DEFAULT 'no_prazo',
+      notes TEXT DEFAULT '',
+      archived_at TEXT DEFAULT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_goals_company ON goals(company_id);
+
+    CREATE TABLE IF NOT EXISTS goal_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      previous_target REAL NOT NULL,
+      new_target REAL NOT NULL,
+      previous_current REAL DEFAULT NULL,
+      new_current REAL DEFAULT NULL,
+      reason TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS goal_monthly_progress (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      year INTEGER NOT NULL,
+      month INTEGER NOT NULL,
+      value REAL DEFAULT NULL,
+      notes TEXT DEFAULT '',
+      updated_by TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(goal_id, year, month)
+    );
+    CREATE INDEX IF NOT EXISTS idx_goal_progress_goal ON goal_monthly_progress(goal_id, year, month);
+    CREATE INDEX IF NOT EXISTS idx_goal_progress_company ON goal_monthly_progress(company_id, year, month);
+
+    CREATE TABLE IF NOT EXISTS action_plans (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      what TEXT DEFAULT '',
+      why TEXT DEFAULT '',
+      where_text TEXT DEFAULT '',
+      when_date TEXT DEFAULT '',
+      who TEXT DEFAULT '',
+      how TEXT DEFAULT '',
+      how_much REAL NOT NULL DEFAULT 0,
+      objective_id INTEGER DEFAULT NULL REFERENCES strategic_objectives(id) ON DELETE SET NULL,
+      indicator_id INTEGER DEFAULT NULL REFERENCES indicators(id) ON DELETE SET NULL,
+      goal_id INTEGER DEFAULT NULL REFERENCES goals(id) ON DELETE SET NULL,
+      diagnostic_id INTEGER DEFAULT NULL REFERENCES diagnostics(id) ON DELETE SET NULL,
+      meeting_id INTEGER DEFAULT NULL,
+      priority TEXT NOT NULL DEFAULT 'alta',
+      start_date TEXT DEFAULT '',
+      due_date TEXT DEFAULT '',
+      completion_percent INTEGER NOT NULL DEFAULT 0,
+      checklist_json TEXT NOT NULL DEFAULT '[]',
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      notes TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'todo',
+      archived_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_actions_company ON action_plans(company_id);
+
+    CREATE TABLE IF NOT EXISTS meetings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      meeting_date TEXT NOT NULL,
+      title TEXT NOT NULL,
+      participants TEXT DEFAULT '',
+      agenda TEXT DEFAULT '',
+      results_analyzed TEXT DEFAULT '',
+      positives TEXT DEFAULT '',
+      problems_identified TEXT DEFAULT '',
+      decisions TEXT DEFAULT '',
+      pending_items TEXT DEFAULT '',
+      recommendations TEXT DEFAULT '',
+      next_steps TEXT DEFAULT '',
+      next_meeting_date TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_meetings_company ON meetings(company_id);
+
+    CREATE TABLE IF NOT EXISTS saved_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      report_type TEXT NOT NULL DEFAULT 'mensal',
+      year INTEGER NOT NULL,
+      month INTEGER NOT NULL,
+      selected_indicator_ids_json TEXT NOT NULL DEFAULT '[]',
+      include_charts INTEGER NOT NULL DEFAULT 1,
+      include_objectives INTEGER NOT NULL DEFAULT 1,
+      include_goals INTEGER NOT NULL DEFAULT 1,
+      include_actions INTEGER NOT NULL DEFAULT 1,
+      include_diagnostics INTEGER NOT NULL DEFAULT 1,
+      observations TEXT DEFAULT '',
+      consultant_conclusion TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Consultoria financeira',
+      description TEXT DEFAULT '',
+      is_system INTEGER NOT NULL DEFAULT 0,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      company_id INTEGER DEFAULT NULL,
+      action TEXT NOT NULL,
+      entity TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_owner ON audit_logs(owner_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS mind_map_versions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mind_map_id INTEGER NOT NULL REFERENCES mind_maps(id) ON DELETE CASCADE,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      label TEXT NOT NULL DEFAULT 'Versão salva',
+      nodes_json TEXT NOT NULL DEFAULT '[]',
+      edges_json TEXT NOT NULL DEFAULT '[]',
+      viewport_json TEXT NOT NULL DEFAULT '{"x":0,"y":0,"zoom":0.85}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_mm_versions_map ON mind_map_versions(mind_map_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS simulation_scenarios (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      model_type TEXT NOT NULL DEFAULT 'personalizado',
+      description TEXT DEFAULT '',
+      objective TEXT DEFAULT '',
+      base_period_mode TEXT NOT NULL DEFAULT 'month',
+      base_year INTEGER NOT NULL DEFAULT 2026,
+      base_month INTEGER NOT NULL DEFAULT 11,
+      base_custom_start TEXT DEFAULT '',
+      base_custom_end TEXT DEFAULT '',
+      baseline_snapshot_json TEXT NOT NULL DEFAULT '{}',
+      variables_json TEXT NOT NULL DEFAULT '[]',
+      behavior_rules_json TEXT NOT NULL DEFAULT '[]',
+      dre_config_json TEXT NOT NULL DEFAULT '[]',
+      projection_config_json TEXT NOT NULL DEFAULT '{"horizonMonths":12,"startYear":2026,"startMonth":12,"defaultBehavior":"constant"}',
+      conflict_mode TEXT NOT NULL DEFAULT 'keep_formula',
+      notes TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'ativo',
+      archived_at TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_sim_company ON simulation_scenarios(company_id);
+
+    CREATE TABLE IF NOT EXISTS company_initial_analyses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL UNIQUE REFERENCES companies(id) ON DELETE CASCADE,
+      input_json TEXT NOT NULL DEFAULT '{}',
+      last_applied_at TEXT DEFAULT NULL,
+      applied_year INTEGER DEFAULT NULL,
+      applied_month INTEGER DEFAULT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_init_analysis_company ON company_initial_analyses(company_id);
+
+    CREATE TABLE IF NOT EXISTS gamification_squads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      department TEXT NOT NULL DEFAULT 'Comercial',
+      xp INTEGER NOT NULL DEFAULT 0,
+      target_xp INTEGER NOT NULL DEFAULT 5000,
+      goal_attainment_pct REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_gam_squads_company ON gamification_squads(company_id);
+
+    CREATE TABLE IF NOT EXISTS gamification_members (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      squad_id INTEGER NOT NULL REFERENCES gamification_squads(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'Especialista',
+      initials TEXT NOT NULL DEFAULT 'OP',
+      xp INTEGER NOT NULL DEFAULT 0,
+      streak_days INTEGER NOT NULL DEFAULT 1,
+      quota_attainment_pct REAL NOT NULL DEFAULT 0,
+      deals_won_count INTEGER NOT NULL DEFAULT 0,
+      tickets_resolved_count INTEGER NOT NULL DEFAULT 0,
+      sla_rate_pct REAL NOT NULL DEFAULT 100,
+      last_checkin_date TEXT DEFAULT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_gam_members_company ON gamification_members(company_id);
+
+    CREATE TABLE IF NOT EXISTS gamification_challenges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      scope TEXT NOT NULL DEFAULT 'individual',
+      category TEXT NOT NULL DEFAULT 'comercial',
+      squad_id INTEGER DEFAULT NULL REFERENCES gamification_squads(id) ON DELETE SET NULL,
+      owner_member_id INTEGER DEFAULT NULL REFERENCES gamification_members(id) ON DELETE SET NULL,
+      owner_name TEXT NOT NULL DEFAULT '',
+      metric_unit TEXT NOT NULL DEFAULT 'un',
+      current_value REAL NOT NULL DEFAULT 0,
+      target_value REAL NOT NULL DEFAULT 1,
+      xp_reward INTEGER NOT NULL DEFAULT 200,
+      due_date TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'ativo',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_gam_challenges_company ON gamification_challenges(company_id);
+
+    CREATE TABLE IF NOT EXISTS gamification_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      member_id INTEGER DEFAULT NULL REFERENCES gamification_members(id) ON DELETE SET NULL,
+      member_name TEXT NOT NULL DEFAULT '',
+      squad_name TEXT NOT NULL DEFAULT '',
+      event_type TEXT NOT NULL DEFAULT 'challenge_step',
+      title TEXT NOT NULL,
+      xp_delta INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_gam_events_company ON gamification_events(company_id);
+
+    CREATE TABLE IF NOT EXISTS commercial_deals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      client_name TEXT NOT NULL,
+      stage TEXT NOT NULL DEFAULT 'prospeccao',
+      value REAL NOT NULL DEFAULT 0,
+      probability INTEGER NOT NULL DEFAULT 20,
+      owner_member_id INTEGER DEFAULT NULL REFERENCES gamification_members(id) ON DELETE SET NULL,
+      owner_name TEXT NOT NULL DEFAULT '',
+      expected_close_date TEXT DEFAULT '',
+      next_action TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_deals_company ON commercial_deals(company_id);
+
+    CREATE TABLE IF NOT EXISTS support_tickets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      protocol TEXT NOT NULL,
+      client_name TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'Operação',
+      priority TEXT NOT NULL DEFAULT 'media',
+      status TEXT NOT NULL DEFAULT 'aberto',
+      owner_member_id INTEGER DEFAULT NULL REFERENCES gamification_members(id) ON DELETE SET NULL,
+      owner_name TEXT NOT NULL DEFAULT '',
+      sla_target_minutes INTEGER NOT NULL DEFAULT 30,
+      first_response_minutes INTEGER NOT NULL DEFAULT 12,
+      within_sla INTEGER NOT NULL DEFAULT 1,
+      csat_score REAL DEFAULT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_tickets_company ON support_tickets(company_id);
+  `);
+
+  // Safe non-destructive column migrations for existing databases
+  const ensureColumn = (table: string, column: string, definition: string) => {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!cols.some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  };
+
+  ensureColumn('mind_maps', 'description', `TEXT DEFAULT ''`);
+  ensureColumn('mind_maps', 'purpose', `TEXT DEFAULT ''`);
+  ensureColumn('mind_maps', 'layout_mode', `TEXT NOT NULL DEFAULT 'free'`);
+  ensureColumn('mind_maps', 'layout_type', `TEXT NOT NULL DEFAULT 'radial'`);
+  ensureColumn('mind_maps', 'viewport_json', `TEXT NOT NULL DEFAULT '{"x":0,"y":0,"zoom":0.85}'`);
+  ensureColumn('mind_maps', 'archived_at', `TEXT DEFAULT NULL`);
+  ensureColumn('mind_maps', 'created_at', `TEXT NOT NULL DEFAULT ''`);
+
+  ensureColumn('strategic_objectives', 'scenario_id', `INTEGER DEFAULT NULL`);
+  ensureColumn('goals', 'scenario_id', `INTEGER DEFAULT NULL`);
+  ensureColumn('goals', 'tracking_mode', `TEXT NOT NULL DEFAULT 'snapshot'`);
+  ensureColumn('action_plans', 'scenario_id', `INTEGER DEFAULT NULL`);
+
+  // Run additive Phase 1, Phase 2 & Phase 3 migrations (automatic SQLite backup before each pending phase)
+  runPhase1AdditiveMigrations(db, DB_PATH);
+  runPhase2AdditiveMigrations(db, DB_PATH);
+  runPhase3AdditiveMigrations(db, DB_PATH);
+}
+
+export function logAudit(
+  ownerId: number,
+  companyId: number | null,
+  action: string,
+  entity: string,
+  summary: string
+): void {
+  db.prepare(
+    `INSERT INTO audit_logs (owner_id, company_id, action, entity, summary) VALUES (?, ?, ?, ?, ?)`
+  ).run(ownerId, companyId, action, entity, summary);
+}
+
+/**
+ * Recalculates all calculated/accumulated/comparative indicators for a company across given years
+ * in topological dependency order and persists results into monthly_entries.
+ */
+export function recalculateCompanyFormulas(companyId: number, years?: number[]): void {
+  const rawIndicators = db
+    .prepare(
+      `SELECT id, code, type, formula, unit, target_value FROM indicators WHERE company_id = ? AND archived_at IS NULL`
+    )
+    .all(companyId) as {
+    id: number;
+    code: string;
+    type: string;
+    formula: string;
+    unit: string;
+    target_value: number | null;
+  }[];
+
+  const calcIndicators = sortIndicatorsTopologically(
+    rawIndicators.filter((i) => i.formula && i.formula.trim().length > 0)
+  );
+  if (calcIndicators.length === 0) return;
+
+  // Determine years to recalculate
+  let targetYears = years && years.length > 0 ? [...new Set(years)] : [];
+  if (targetYears.length === 0) {
+    const yearRows = db
+      .prepare(`SELECT DISTINCT year FROM monthly_entries WHERE company_id = ? ORDER BY year ASC`)
+      .all(companyId) as { year: number }[];
+    targetYears = yearRows.map((r) => r.year);
+  }
+  if (targetYears.length === 0) return;
+  targetYears.sort((a, b) => a - b);
+
+  // Load all entries for the company (including prior year for PREV)
+  const minYear = targetYears[0] - 1;
+  const maxYear = targetYears[targetYears.length - 1];
+  const entryRows = db
+    .prepare(
+      `SELECT indicator_id, year, month, value FROM monthly_entries WHERE company_id = ? AND year >= ? AND year <= ?`
+    )
+    .all(companyId, minYear, maxYear) as {
+    indicator_id: number;
+    year: number;
+    month: number;
+    value: number | null;
+  }[];
+
+  const codeById = new Map(rawIndicators.map((i) => [i.id, i.code]));
+  // map key: `${code}|${year}|${month}` -> number | null
+  const valMap = new Map<string, number | null>();
+  for (const row of entryRows) {
+    const code = codeById.get(row.indicator_id);
+    if (code) {
+      valMap.set(`${code}|${row.year}|${row.month}`, row.value);
+    }
+  }
+
+  const upsertStmt = db.prepare(`
+    INSERT INTO monthly_entries (company_id, indicator_id, year, month, value, source, notes, is_calculated, updated_at)
+    VALUES (?, ?, ?, ?, ?, 'Fórmula automática', '', 1, datetime('now'))
+    ON CONFLICT(company_id, indicator_id, year, month)
+    DO UPDATE SET value = excluded.value, is_calculated = 1, updated_at = datetime('now')
+  `);
+
+  for (const year of targetYears) {
+    for (let month = 1; month <= 12; month++) {
+      for (const ind of calcIndicators) {
+        const result = evaluateFormula(ind.formula, {
+          getCurrentValue: (code) => {
+            const k = `${code}|${year}|${month}`;
+            return valMap.has(k) ? (valMap.get(k) ?? null) : null;
+          },
+          getPreviousValue: (code) => {
+            const pm = month === 1 ? 12 : month - 1;
+            const py = month === 1 ? year - 1 : year;
+            const k = `${code}|${py}|${pm}`;
+            return valMap.has(k) ? (valMap.get(k) ?? null) : null;
+          },
+          getYtdValue: (code) => {
+            let sum = 0;
+            let count = 0;
+            for (let m = 1; m <= month; m++) {
+              const v = valMap.get(`${code}|${year}|${m}`);
+              if (v !== null && v !== undefined) {
+                sum += v;
+                count++;
+              }
+            }
+            return count > 0 ? sum : null;
+          },
+          getAvgValue: (code) => {
+            let sum = 0;
+            let count = 0;
+            for (let m = 1; m <= month; m++) {
+              const v = valMap.get(`${code}|${year}|${m}`);
+              if (v !== null && v !== undefined) {
+                sum += v;
+                count++;
+              }
+            }
+            return count > 0 ? sum / count : null;
+          },
+        });
+
+        valMap.set(`${ind.code}|${year}|${month}`, result.value);
+        if (result.value !== null) {
+          upsertStmt.run(companyId, ind.id, year, month, result.value);
+        } else {
+          // Clear stale calculated value if dependencies were cleared
+          db.prepare(
+            `UPDATE monthly_entries SET value = NULL, updated_at = datetime('now')
+             WHERE company_id = ? AND indicator_id = ? AND year = ? AND month = ? AND is_calculated = 1`
+          ).run(companyId, ind.id, year, month);
+        }
+      }
+    }
+  }
+}

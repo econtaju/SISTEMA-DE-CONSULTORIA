@@ -1,0 +1,6 @@
+{
+  "name": "Business Performance Hub",
+  "description": "Plataforma completa de consultoria empresarial, indicadores financeiros, Balanced Scorecard (BSC), diagnóstico, mapa mental, metas e planos de ação 5W2H.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

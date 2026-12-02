@@ -1,0 +1,28 @@
+{
+  "generatedAt": "2026-11-27T19:14:31.592Z",
+  "backupPath": "/app/applet/backups/2026-11-27_1914.sqlite",
+  "updatedIndicatorsCount": 2,
+  "divergencesCount": 2,
+  "divergences": [
+    {
+      "companyId": 1,
+      "indicatorId": 5,
+      "indicatorCode": "CMV_PCT",
+      "indicatorName": "CMV Percentual",
+      "goalId": 2,
+      "goalName": "Reduzir CMV Percentual para 50,5%",
+      "previousIndicatorTarget": 52,
+      "consolidatedGoalTarget": 50.5
+    },
+    {
+      "companyId": 1,
+      "indicatorId": 18,
+      "indicatorCode": "INADIMPLENCIA",
+      "indicatorName": "Inadimplência",
+      "goalId": 6,
+      "goalName": "redução de inadimpkencia",
+      "previousIndicatorTarget": 2,
+      "consolidatedGoalTarget": 6
+    }
+  ]
+}
