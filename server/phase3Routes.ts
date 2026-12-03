@@ -1,6 +1,8 @@
 import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { db, logAudit } from './db.ts';
+import { logAudit } from './db.ts';
+import { dataAdapter } from './dal/index.ts';
+import { asyncHandler } from './dal/asyncHandler.ts';
 import { assertCompanyOwnership, type AuthRequest } from './auth.ts';
 import type {
   ActionPlan,
@@ -33,13 +35,13 @@ function safeParseJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
-function parseOwnedCompanyId(req: AuthRequest, res: Response): number | null {
+async function parseOwnedCompanyId(req: AuthRequest, res: Response): Promise<number | null> {
   const companyId = Number(req.params.companyId);
   if (!Number.isInteger(companyId) || companyId <= 0) {
     res.status(400).json({ error: 'ID de empresa inválido.' });
     return null;
   }
-  if (!req.user || !assertCompanyOwnership(companyId, req.user.id)) {
+  if (!req.user || !(await assertCompanyOwnership(companyId, req.user.id))) {
     res.status(403).json({ error: 'Acesso negado a esta empresa.' });
     return null;
   }
@@ -51,19 +53,18 @@ const periodQuerySchema = z.object({
   month: z.coerce.number().int().min(1).max(12).optional(),
 });
 
-function loadCompanyIndicators(companyId: number): Indicator[] {
-  const rows = db
-    .prepare(
-      `SELECT id, company_id, code, name, description, category, department, perspective,
-              objective_id, unit, custom_unit, type, formula, aggregation, frequency,
-              source, owner_name, reference_value, target_value, target_range_min,
-              target_range_max, performance_bands_json, direction, decimals, notes,
-              status, sort_order
-       FROM indicators
-       WHERE company_id = ? AND archived_at IS NULL
-       ORDER BY sort_order ASC, id ASC`
-    )
-    .all(companyId) as Record<string, unknown>[];
+async function loadCompanyIndicators(companyId: number): Promise<Indicator[]> {
+  const rows = await dataAdapter.queryAll<Record<string, unknown>>(
+    `SELECT id, company_id, code, name, description, category, department, perspective,
+            objective_id, unit, custom_unit, type, formula, aggregation, frequency,
+            source, owner_name, reference_value, target_value, target_range_min,
+            target_range_max, performance_bands_json, direction, decimals, notes,
+            status, sort_order
+     FROM indicators
+     WHERE company_id = ? AND archived_at IS NULL
+     ORDER BY sort_order ASC, id ASC`,
+    [companyId]
+  );
 
   return rows.map((r) => ({
     id: Number(r.id),
@@ -106,17 +107,19 @@ function loadCompanyIndicators(companyId: number): Indicator[] {
   }));
 }
 
-function loadCompanyEntriesForYears(companyId: number, years: number[]): MonthlyEntry[] {
+async function loadCompanyEntriesForYears(
+  companyId: number,
+  years: number[]
+): Promise<MonthlyEntry[]> {
   if (years.length === 0) return [];
   const placeholders = years.map(() => '?').join(', ');
-  const rows = db
-    .prepare(
-      `SELECT id, company_id, indicator_id, year, month, value, source, notes, is_calculated, updated_at
-       FROM monthly_entries
-       WHERE company_id = ? AND year IN (${placeholders})
-       ORDER BY year ASC, month ASC`
-    )
-    .all(companyId, ...years) as Record<string, unknown>[];
+  const rows = await dataAdapter.queryAll<Record<string, unknown>>(
+    `SELECT id, company_id, indicator_id, year, month, value, source, notes, is_calculated, updated_at
+     FROM monthly_entries
+     WHERE company_id = ? AND year IN (${placeholders})
+     ORDER BY year ASC, month ASC`,
+    [companyId, ...years]
+  );
 
   return rows.map((r) => ({
     id: Number(r.id),
@@ -132,17 +135,16 @@ function loadCompanyEntriesForYears(companyId: number, years: number[]): Monthly
   }));
 }
 
-function loadCompanyGoals(companyId: number): Goal[] {
-  const rows = db
-    .prepare(
-      `SELECT id, company_id, name, indicator_id, objective_id, initial_value, target_value,
-              current_value, range_min, range_max, tolerance_percent, direction, tracking_mode,
-              monthly_targets_json, start_date, due_date, owner_name, priority, status, notes, updated_at
-       FROM goals
-       WHERE company_id = ? AND archived_at IS NULL
-       ORDER BY id ASC`
-    )
-    .all(companyId) as Record<string, unknown>[];
+async function loadCompanyGoals(companyId: number): Promise<Goal[]> {
+  const rows = await dataAdapter.queryAll<Record<string, unknown>>(
+    `SELECT id, company_id, name, indicator_id, objective_id, initial_value, target_value,
+            current_value, range_min, range_max, tolerance_percent, direction, tracking_mode,
+            monthly_targets_json, start_date, due_date, owner_name, priority, status, notes, updated_at
+     FROM goals
+     WHERE company_id = ? AND archived_at IS NULL
+     ORDER BY id ASC`,
+    [companyId]
+  );
 
   return rows.map((r) => ({
     id: Number(r.id),
@@ -172,12 +174,11 @@ function loadCompanyGoals(companyId: number): Goal[] {
   }));
 }
 
-function loadCompanyActions(companyId: number): ActionPlan[] {
-  const rows = db
-    .prepare(
-      `SELECT * FROM action_plans WHERE company_id = ? AND archived_at IS NULL ORDER BY id DESC`
-    )
-    .all(companyId) as Record<string, unknown>[];
+async function loadCompanyActions(companyId: number): Promise<ActionPlan[]> {
+  const rows = await dataAdapter.queryAll<Record<string, unknown>>(
+    `SELECT * FROM action_plans WHERE company_id = ? AND archived_at IS NULL ORDER BY id DESC`,
+    [companyId]
+  );
 
   return rows.map((r) => ({
     id: Number(r.id),
@@ -213,12 +214,11 @@ function loadCompanyActions(companyId: number): ActionPlan[] {
   }));
 }
 
-function loadCompanyMeetings(companyId: number): Meeting[] {
-  const rows = db
-    .prepare(
-      `SELECT * FROM meetings WHERE company_id = ? ORDER BY meeting_date DESC, id DESC`
-    )
-    .all(companyId) as Record<string, unknown>[];
+async function loadCompanyMeetings(companyId: number): Promise<Meeting[]> {
+  const rows = await dataAdapter.queryAll<Record<string, unknown>>(
+    `SELECT * FROM meetings WHERE company_id = ? ORDER BY meeting_date DESC, id DESC`,
+    [companyId]
+  );
 
   return rows.map((r) => ({
     id: Number(r.id),
@@ -239,12 +239,11 @@ function loadCompanyMeetings(companyId: number): Meeting[] {
   }));
 }
 
-function loadCompanyDiagnostics(companyId: number): Diagnostic[] {
-  const rows = db
-    .prepare(
-      `SELECT * FROM diagnostics WHERE company_id = ? AND archived_at IS NULL ORDER BY id DESC`
-    )
-    .all(companyId) as Record<string, unknown>[];
+async function loadCompanyDiagnostics(companyId: number): Promise<Diagnostic[]> {
+  const rows = await dataAdapter.queryAll<Record<string, unknown>>(
+    `SELECT * FROM diagnostics WHERE company_id = ? AND archived_at IS NULL ORDER BY id DESC`,
+    [companyId]
+  );
 
   return rows.map((r) => ({
     id: Number(r.id),
@@ -278,11 +277,11 @@ function formatMonthPeriodLabel(year: number, month: number): string {
 /**
  * Captures the indicator's baseline value at the action start date (or latest available entry).
  */
-export function snapshotIndicatorBaseline(
+export async function snapshotIndicatorBaseline(
   companyId: number,
   indicatorId: number,
   startDateIso?: string
-): { value: number | null; periodLabel: string } {
+): Promise<{ value: number | null; periodLabel: string }> {
   let targetYear: number | null = null;
   let targetMonth: number | null = null;
   if (startDateIso && /^\d{4}-\d{2}/.test(startDateIso)) {
@@ -291,42 +290,46 @@ export function snapshotIndicatorBaseline(
   }
 
   if (targetYear && targetMonth) {
-    const exactOrPrior = db
-      .prepare(
-        `SELECT year, month, value
-         FROM monthly_entries
-         WHERE company_id = ? AND indicator_id = ? AND value IS NOT NULL
-           AND (year < ? OR (year = ? AND month <= ?))
-         ORDER BY year DESC, month DESC
-         LIMIT 1`
-      )
-      .get(companyId, indicatorId, targetYear, targetYear, targetMonth) as
-      | { year: number; month: number; value: number }
-      | undefined;
+    const exactOrPrior = await dataAdapter.queryOne<{
+      year: number;
+      month: number;
+      value: number;
+    }>(
+      `SELECT year, month, value
+       FROM monthly_entries
+       WHERE company_id = ? AND indicator_id = ? AND value IS NOT NULL
+         AND (year < ? OR (year = ? AND month <= ?))
+       ORDER BY year DESC, month DESC
+       LIMIT 1`,
+      [companyId, indicatorId, targetYear, targetYear, targetMonth]
+    );
 
     if (exactOrPrior) {
       return {
         value: Number(exactOrPrior.value),
-        periodLabel: formatMonthPeriodLabel(exactOrPrior.year, exactOrPrior.month),
+        periodLabel: formatMonthPeriodLabel(Number(exactOrPrior.year), Number(exactOrPrior.month)),
       };
     }
   }
 
   // Fallback: latest recorded value for this indicator
-  const latest = db
-    .prepare(
-      `SELECT year, month, value
-       FROM monthly_entries
-       WHERE company_id = ? AND indicator_id = ? AND value IS NOT NULL
-       ORDER BY year DESC, month DESC
-       LIMIT 1`
-    )
-    .get(companyId, indicatorId) as { year: number; month: number; value: number } | undefined;
+  const latest = await dataAdapter.queryOne<{
+    year: number;
+    month: number;
+    value: number;
+  }>(
+    `SELECT year, month, value
+     FROM monthly_entries
+     WHERE company_id = ? AND indicator_id = ? AND value IS NOT NULL
+     ORDER BY year DESC, month DESC
+     LIMIT 1`,
+    [companyId, indicatorId]
+  );
 
   if (latest) {
     return {
       value: Number(latest.value),
-      periodLabel: formatMonthPeriodLabel(latest.year, latest.month),
+      periodLabel: formatMonthPeriodLabel(Number(latest.year), Number(latest.month)),
     };
   }
 
@@ -338,36 +341,36 @@ export function snapshotIndicatorBaseline(
  * prefers the selected (year, month) entry if provided & non-null,
  * otherwise falls back to the latest recorded non-null entry.
  */
-export function resolveIndicatorCurrentValues(
+export async function resolveIndicatorCurrentValues(
   companyId: number,
   indicatorIds: number[],
   year?: number,
   month?: number
-): Map<number, { value: number | null; periodLabel: string }> {
+): Promise<Map<number, { value: number | null; periodLabel: string }>> {
   const result = new Map<number, { value: number | null; periodLabel: string }>();
   const uniqueIds = Array.from(new Set(indicatorIds.filter((id) => Number.isInteger(id) && id > 0)));
   if (uniqueIds.length === 0) return result;
 
   const placeholders = uniqueIds.map(() => '?').join(', ');
-  const rows = db
-    .prepare(
-      `SELECT indicator_id, year, month, value
-       FROM monthly_entries
-       WHERE company_id = ? AND indicator_id IN (${placeholders}) AND value IS NOT NULL
-       ORDER BY year DESC, month DESC`
-    )
-    .all(companyId, ...uniqueIds) as {
+  const rows = await dataAdapter.queryAll<{
     indicator_id: number;
     year: number;
     month: number;
     value: number;
-  }[];
+  }>(
+    `SELECT indicator_id, year, month, value
+     FROM monthly_entries
+     WHERE company_id = ? AND indicator_id IN (${placeholders}) AND value IS NOT NULL
+     ORDER BY year DESC, month DESC`,
+    [companyId, ...uniqueIds]
+  );
 
   const byInd = new Map<number, { year: number; month: number; value: number }[]>();
   for (const r of rows) {
-    const list = byInd.get(r.indicator_id) || [];
+    const indId = Number(r.indicator_id);
+    const list = byInd.get(indId) || [];
     list.push({ year: Number(r.year), month: Number(r.month), value: Number(r.value) });
-    byInd.set(r.indicator_id, list);
+    byInd.set(indId, list);
   }
 
   for (const indId of uniqueIds) {
@@ -411,43 +414,45 @@ export function resolveIndicatorCurrentValues(
 /**
  * Computes all dynamic Phase 3 portfolio alerts across every active company owned by the consultant.
  */
-export function computePortfolioAlertsForOwner(
+export async function computePortfolioAlertsForOwner(
   ownerId: number,
   year: number,
   month: number
-): PortfolioCompanyAlert[] {
-  const companies = db
-    .prepare(
-      `SELECT id, trade_name, is_demo
-       FROM companies
-       WHERE owner_id = ? AND archived_at IS NULL
-       ORDER BY trade_name ASC`
-    )
-    .all(ownerId) as { id: number; trade_name: string; is_demo: number }[];
+): Promise<PortfolioCompanyAlert[]> {
+  const companies = await dataAdapter.queryAll<{
+    id: number;
+    trade_name: string;
+    is_demo: number;
+  }>(
+    `SELECT id, trade_name, is_demo
+     FROM companies
+     WHERE owner_id = ? AND archived_at IS NULL
+     ORDER BY trade_name ASC`,
+    [ownerId]
+  );
 
   const todayIso = new Date().toISOString().slice(0, 10);
   const allAlerts: PortfolioCompanyAlert[] = [];
 
   for (const comp of companies) {
-    const indicators = loadCompanyIndicators(comp.id);
-    const entries = loadCompanyEntriesForYears(comp.id, [year]);
-    const goals = loadCompanyGoals(comp.id);
-    const actions = loadCompanyActions(comp.id);
-    const meetings = loadCompanyMeetings(comp.id);
-
-    const portalRow = db
-      .prepare(
+    const compId = Number(comp.id);
+    const [indicators, entries, goals, actions, meetings, portalRow] = await Promise.all([
+      loadCompanyIndicators(compId),
+      loadCompanyEntriesForYears(compId, [year]),
+      loadCompanyGoals(compId),
+      loadCompanyActions(compId),
+      loadCompanyMeetings(compId),
+      dataAdapter.queryOne<{
+        draft_blocks_json: string;
+        published_blocks_json: string;
+        status: string;
+      }>(
         `SELECT draft_blocks_json, published_blocks_json, status
          FROM client_dashboards
-         WHERE company_id = ?`
-      )
-      .get(comp.id) as
-      | {
-          draft_blocks_json: string;
-          published_blocks_json: string;
-          status: string;
-        }
-      | undefined;
+         WHERE company_id = ?`,
+        [compId]
+      ),
+    ]);
 
     const portalStatus: 'draft' | 'published' =
       portalRow?.status === 'published' ? 'published' : 'draft';
@@ -466,7 +471,7 @@ export function computePortfolioAlertsForOwner(
     );
 
     const companyAlerts = computeCompanyPortfolioAlerts({
-      companyId: comp.id,
+      companyId: compId,
       companyName: comp.trade_name,
       isDemo: Boolean(comp.is_demo),
       year,
@@ -503,50 +508,56 @@ export function computePortfolioAlertsForOwner(
 // =============================
 // 1. AUTO MEETING AGENDA
 // =============================
-phase3Router.get('/companies/:companyId/meetings/auto-agenda', (req: AuthRequest, res) => {
-  const companyId = parseOwnedCompanyId(req, res);
-  if (!companyId) return;
+phase3Router.get(
+  '/companies/:companyId/meetings/auto-agenda',
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
+    if (!companyId) return;
 
-  const parsedQuery = periodQuerySchema.safeParse(req.query);
-  if (!parsedQuery.success) {
-    res.status(400).json({ error: 'Período inválido para geração da pauta.' });
-    return;
-  }
+    const parsedQuery = periodQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      res.status(400).json({ error: 'Período inválido para geração da pauta.' });
+      return;
+    }
 
-  const now = new Date();
-  const year = parsedQuery.data.year ?? now.getFullYear();
-  const month = parsedQuery.data.month ?? now.getMonth() + 1;
-  const todayIso = now.toISOString().slice(0, 10);
+    const now = new Date();
+    const year = parsedQuery.data.year ?? now.getFullYear();
+    const month = parsedQuery.data.month ?? now.getMonth() + 1;
+    const todayIso = now.toISOString().slice(0, 10);
 
-  const compRow = db
-    .prepare(`SELECT trade_name FROM companies WHERE id = ? AND archived_at IS NULL`)
-    .get(companyId) as { trade_name: string } | undefined;
-  if (!compRow) {
-    res.status(404).json({ error: 'Empresa não encontrada.' });
-    return;
-  }
+    const compRow = await dataAdapter.queryOne<{ trade_name: string }>(
+      `SELECT trade_name FROM companies WHERE id = ? AND archived_at IS NULL`,
+      [companyId]
+    );
+    if (!compRow) {
+      res.status(404).json({ error: 'Empresa não encontrada.' });
+      return;
+    }
 
-  const indicators = loadCompanyIndicators(companyId);
-  const entries = loadCompanyEntriesForYears(companyId, [year, year - 1]);
-  const goals = loadCompanyGoals(companyId);
-  const actions = loadCompanyActions(companyId);
-  const meetings = loadCompanyMeetings(companyId);
-  const previousMeeting = meetings.length > 0 ? meetings[0] : null;
+    const [indicators, entries, goals, actions, meetings] = await Promise.all([
+      loadCompanyIndicators(companyId),
+      loadCompanyEntriesForYears(companyId, [year, year - 1]),
+      loadCompanyGoals(companyId),
+      loadCompanyActions(companyId),
+      loadCompanyMeetings(companyId),
+    ]);
+    const previousMeeting = meetings.length > 0 ? meetings[0] : null;
 
-  const result = buildAutoMeetingAgenda({
-    companyName: compRow.trade_name,
-    year,
-    month,
-    todayIso,
-    indicators,
-    entries,
-    goals,
-    actions,
-    previousMeeting,
-  });
+    const result = buildAutoMeetingAgenda({
+      companyName: compRow.trade_name,
+      year,
+      month,
+      todayIso,
+      indicators,
+      entries,
+      goals,
+      actions,
+      previousMeeting,
+    });
 
-  res.json(result);
-});
+    res.json(result);
+  })
+);
 
 // =============================
 // 2. MEETING -> REPORT (1 CLICK)
@@ -558,8 +569,8 @@ const generateMeetingReportSchema = z.object({
 
 phase3Router.post(
   '/companies/:companyId/meetings/:meetingId/generate-report',
-  (req: AuthRequest, res) => {
-    const companyId = parseOwnedCompanyId(req, res);
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
     if (!companyId) return;
 
     const meetingId = Number(req.params.meetingId);
@@ -574,22 +585,22 @@ phase3Router.post(
       return;
     }
 
-    const compRow = db
-      .prepare(`SELECT trade_name FROM companies WHERE id = ? AND archived_at IS NULL`)
-      .get(companyId) as { trade_name: string } | undefined;
+    const compRow = await dataAdapter.queryOne<{ trade_name: string }>(
+      `SELECT trade_name FROM companies WHERE id = ? AND archived_at IS NULL`,
+      [companyId]
+    );
     if (!compRow) {
       res.status(404).json({ error: 'Empresa não encontrada.' });
       return;
     }
 
-    const meetings = loadCompanyMeetings(companyId);
+    const meetings = await loadCompanyMeetings(companyId);
     const meeting = meetings.find((m) => m.id === meetingId);
     if (!meeting) {
       res.status(404).json({ error: 'Reunião não encontrada.' });
       return;
     }
 
-    // Derive period from meetingDate if not explicitly provided
     let year = parsedBody.data.year ?? new Date().getFullYear();
     let month = parsedBody.data.month ?? new Date().getMonth() + 1;
     if (!parsedBody.data.year && /^\d{4}-\d{2}/.test(meeting.meetingDate)) {
@@ -597,9 +608,12 @@ phase3Router.post(
       month = Number(meeting.meetingDate.slice(5, 7));
     }
 
-    const actions = loadCompanyActions(companyId);
+    const [actions, allIndicators] = await Promise.all([
+      loadCompanyActions(companyId),
+      loadCompanyIndicators(companyId),
+    ]);
     const linkedActions = actions.filter((a) => a.meetingId === meeting.id);
-    const activeIndicators = loadCompanyIndicators(companyId).filter((i) => i.status === 'ativo');
+    const activeIndicators = allIndicators.filter((i) => i.status === 'ativo');
     const selectedIndicatorIds = activeIndicators.slice(0, 6).map((i) => i.id);
 
     const draft = buildReportDraftFromMeeting({
@@ -610,16 +624,14 @@ phase3Router.post(
       month,
     });
 
-    const insertRes = db
-      .prepare(
-        `INSERT INTO saved_reports (
-          company_id, title, report_type, year, month, selected_indicator_ids_json,
-          include_charts, include_objectives, include_goals, include_actions,
-          include_diagnostics, observations, consultant_conclusion,
-          meeting_id, meeting_blocks_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
+    const insertRes = await dataAdapter.execute(
+      `INSERT INTO saved_reports (
+        company_id, title, report_type, year, month, selected_indicator_ids_json,
+        include_charts, include_objectives, include_goals, include_actions,
+        include_diagnostics, observations, consultant_conclusion,
+        meeting_id, meeting_blocks_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
         companyId,
         draft.title,
         draft.reportType,
@@ -634,11 +646,12 @@ phase3Router.post(
         draft.observations,
         draft.consultantConclusion,
         meeting.id,
-        JSON.stringify(draft.meetingBlocks)
-      );
+        JSON.stringify(draft.meetingBlocks),
+      ]
+    );
 
     const reportId = Number(insertRes.lastInsertRowid);
-    logAudit(
+    await logAudit(
       req.user!.id,
       companyId,
       'CREATE',
@@ -646,9 +659,10 @@ phase3Router.post(
       `Relatório gerado a partir da reunião "${meeting.title}".`
     );
 
-    const savedRow = db
-      .prepare(`SELECT * FROM saved_reports WHERE id = ?`)
-      .get(reportId) as Record<string, unknown>;
+    const savedRow = (await dataAdapter.queryOne<Record<string, unknown>>(
+      `SELECT * FROM saved_reports WHERE id = ?`,
+      [reportId]
+    ))!;
 
     res.status(201).json({
       id: Number(savedRow.id),
@@ -672,39 +686,44 @@ phase3Router.post(
       ),
       createdAt: String(savedRow.created_at || ''),
     });
-  }
+  })
 );
 
 // =============================
 // 3. DIAGNOSTIC SUGGESTIONS (2 CONSECUTIVE MONTHS OUT OF RANGE)
 // =============================
-phase3Router.get('/companies/:companyId/diagnostics/suggestions', (req: AuthRequest, res) => {
-  const companyId = parseOwnedCompanyId(req, res);
-  if (!companyId) return;
+phase3Router.get(
+  '/companies/:companyId/diagnostics/suggestions',
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
+    if (!companyId) return;
 
-  const parsedQuery = periodQuerySchema.safeParse(req.query);
-  if (!parsedQuery.success) {
-    res.status(400).json({ error: 'Período inválido para sugestões de diagnóstico.' });
-    return;
-  }
+    const parsedQuery = periodQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      res.status(400).json({ error: 'Período inválido para sugestões de diagnóstico.' });
+      return;
+    }
 
-  const now = new Date();
-  const year = parsedQuery.data.year ?? now.getFullYear();
-  const month = parsedQuery.data.month ?? now.getMonth() + 1;
+    const now = new Date();
+    const year = parsedQuery.data.year ?? now.getFullYear();
+    const month = parsedQuery.data.month ?? now.getMonth() + 1;
 
-  const indicators = loadCompanyIndicators(companyId);
-  const entries = loadCompanyEntriesForYears(companyId, [year, year - 1]);
-  const goals = loadCompanyGoals(companyId);
-  const existingDiagnostics = loadCompanyDiagnostics(companyId);
+    const [indicators, entries, goals, existingDiagnostics] = await Promise.all([
+      loadCompanyIndicators(companyId),
+      loadCompanyEntriesForYears(companyId, [year, year - 1]),
+      loadCompanyGoals(companyId),
+      loadCompanyDiagnostics(companyId),
+    ]);
 
-  const suggestions = detectTwoConsecutiveOutOfRangeIndicators({
-    year,
-    month,
-    indicators,
-    entries,
-    goals,
-    existingDiagnostics,
-  });
+    const suggestions = detectTwoConsecutiveOutOfRangeIndicators({
+      year,
+      month,
+      indicators,
+      entries,
+      goals,
+      existingDiagnostics,
+    });
 
-  res.json(suggestions);
-});
+    res.json(suggestions);
+  })
+);

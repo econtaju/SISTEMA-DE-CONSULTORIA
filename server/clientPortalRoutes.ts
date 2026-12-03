@@ -1,6 +1,8 @@
 import { Router, type Response } from 'express';
 import { z } from 'zod';
-import { db, logAudit } from './db.ts';
+import { logAudit } from './db.ts';
+import { dataAdapter } from './dal/index.ts';
+import { asyncHandler } from './dal/asyncHandler.ts';
 import {
   assertCompanyOwnership,
   hashSecret,
@@ -78,35 +80,32 @@ function safeParseJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
-function parseOwnedCompanyId(req: AuthRequest, res: Response): number | null {
+async function parseOwnedCompanyId(req: AuthRequest, res: Response): Promise<number | null> {
   const companyId = Number(req.params.companyId);
   if (!Number.isInteger(companyId) || companyId <= 0) {
     res.status(400).json({ error: 'ID de empresa inválido.' });
     return null;
   }
-  if (!req.user || !assertCompanyOwnership(companyId, req.user.id)) {
+  if (!req.user || !(await assertCompanyOwnership(companyId, req.user.id))) {
     res.status(403).json({ error: 'Acesso negado a esta empresa.' });
     return null;
   }
   return companyId;
 }
 
-function getOrEmptyClientDashboardRow(companyId: number): ClientDashboardConfig {
-  const row = db
-    .prepare(
-      `SELECT company_id, draft_blocks_json, published_blocks_json, status, published_at, updated_at
-       FROM client_dashboards WHERE company_id = ?`
-    )
-    .get(companyId) as
-    | {
-        company_id: number;
-        draft_blocks_json: string;
-        published_blocks_json: string;
-        status: 'draft' | 'published';
-        published_at: string | null;
-        updated_at: string | null;
-      }
-    | undefined;
+async function getOrEmptyClientDashboardRow(companyId: number): Promise<ClientDashboardConfig> {
+  const row = await dataAdapter.queryOne<{
+    company_id: number;
+    draft_blocks_json: string;
+    published_blocks_json: string;
+    status: 'draft' | 'published';
+    published_at: string | null;
+    updated_at: string | null;
+  }>(
+    `SELECT company_id, draft_blocks_json, published_blocks_json, status, published_at, updated_at
+     FROM client_dashboards WHERE company_id = ?`,
+    [companyId]
+  );
 
   if (!row) {
     return {
@@ -139,7 +138,10 @@ function getOrEmptyClientDashboardRow(companyId: number): ClientDashboardConfig 
   };
 }
 
-function loadCompanyPortalSourceData(companyId: number, year: number): {
+async function loadCompanyPortalSourceData(
+  companyId: number,
+  year: number
+): Promise<{
   company: { id: number; ownerId: number; tradeName: string; segment: string } | null;
   consultant: { name: string; title: string };
   indicators: Indicator[];
@@ -147,14 +149,16 @@ function loadCompanyPortalSourceData(companyId: number, year: number): {
   goals: Goal[];
   actions: ActionPlan[];
   availableYears: number[];
-} {
-  const companyRow = db
-    .prepare(
-      `SELECT id, owner_id, trade_name, segment FROM companies WHERE id = ? AND archived_at IS NULL`
-    )
-    .get(companyId) as
-    | { id: number; owner_id: number; trade_name: string; segment: string }
-    | undefined;
+}> {
+  const companyRow = await dataAdapter.queryOne<{
+    id: number;
+    owner_id: number;
+    trade_name: string;
+    segment: string;
+  }>(
+    `SELECT id, owner_id, trade_name, segment FROM companies WHERE id = ? AND archived_at IS NULL`,
+    [companyId]
+  );
 
   if (!companyRow) {
     return {
@@ -168,21 +172,49 @@ function loadCompanyPortalSourceData(companyId: number, year: number): {
     };
   }
 
-  const ownerRow = db
-    .prepare(`SELECT name, title FROM users WHERE id = ?`)
-    .get(companyRow.owner_id) as { name: string; title: string } | undefined;
-
-  const indRows = db
-    .prepare(
+  const [ownerRow, indRows, entryRows, yearRows, goalRows, actionRows] = await Promise.all([
+    dataAdapter.queryOne<{ name: string; title: string }>(
+      `SELECT name, title FROM users WHERE id = ?`,
+      [Number(companyRow.owner_id)]
+    ),
+    dataAdapter.queryAll<Record<string, unknown>>(
       `SELECT id, company_id, code, name, description, category, department, perspective,
               objective_id, unit, custom_unit, type, formula, aggregation, frequency,
               source, owner_name, reference_value, target_value, target_range_min,
               target_range_max, performance_bands_json, direction, decimals, notes,
               status, sort_order
        FROM indicators WHERE company_id = ? AND archived_at IS NULL AND status = 'ativo'
-       ORDER BY sort_order ASC, id ASC`
-    )
-    .all(companyId) as Record<string, unknown>[];
+       ORDER BY sort_order ASC, id ASC`,
+      [companyId]
+    ),
+    dataAdapter.queryAll<Record<string, unknown>>(
+      `SELECT id, company_id, indicator_id, year, month, value, source, notes, is_calculated, updated_at
+       FROM monthly_entries
+       WHERE company_id = ? AND year IN (?, ?)
+       ORDER BY year ASC, month ASC`,
+      [companyId, year, year - 1]
+    ),
+    dataAdapter.queryAll<{ year: number }>(
+      `SELECT DISTINCT year FROM monthly_entries WHERE company_id = ? ORDER BY year DESC`,
+      [companyId]
+    ),
+    dataAdapter.queryAll<Record<string, unknown>>(
+      `SELECT id, company_id, name, indicator_id, objective_id, initial_value, target_value,
+              current_value, range_min, range_max, tolerance_percent, direction, tracking_mode,
+              monthly_targets_json, start_date, due_date, owner_name, priority, status, notes, updated_at
+       FROM goals WHERE company_id = ? AND archived_at IS NULL
+       ORDER BY id ASC`,
+      [companyId]
+    ),
+    dataAdapter.queryAll<Record<string, unknown>>(
+      `SELECT id, company_id, title, who, due_date, start_date, priority, status,
+              completion_percent, objective_id, indicator_id, goal_id, diagnostic_id,
+              meeting_id, created_at, updated_at
+       FROM action_plans WHERE company_id = ? AND archived_at IS NULL
+       ORDER BY due_date ASC, id ASC`,
+      [companyId]
+    ),
+  ]);
 
   const indicators: Indicator[] = indRows.map((r) => ({
     id: Number(r.id),
@@ -224,16 +256,6 @@ function loadCompanyPortalSourceData(companyId: number, year: number): {
     sortOrder: Number(r.sort_order ?? 0),
   }));
 
-  // Load entries for current year and previous year so trailing 12M & MoM work accurately across Jan
-  const entryRows = db
-    .prepare(
-      `SELECT id, company_id, indicator_id, year, month, value, source, notes, is_calculated, updated_at
-       FROM monthly_entries
-       WHERE company_id = ? AND year IN (?, ?)
-       ORDER BY year ASC, month ASC`
-    )
-    .all(companyId, year, year - 1) as Record<string, unknown>[];
-
   const entries: MonthlyEntry[] = entryRows.map((r) => ({
     id: Number(r.id),
     companyId: Number(r.company_id),
@@ -247,23 +269,10 @@ function loadCompanyPortalSourceData(companyId: number, year: number): {
     updatedAt: String(r.updated_at || ''),
   }));
 
-  const yearRows = db
-    .prepare(`SELECT DISTINCT year FROM monthly_entries WHERE company_id = ? ORDER BY year DESC`)
-    .all(companyId) as { year: number }[];
   const yearSet = new Set<number>(yearRows.map((y) => Number(y.year)));
   yearSet.add(year);
   yearSet.add(new Date().getFullYear());
   const availableYears = Array.from(yearSet).sort((a, b) => b - a);
-
-  const goalRows = db
-    .prepare(
-      `SELECT id, company_id, name, indicator_id, objective_id, initial_value, target_value,
-              current_value, range_min, range_max, tolerance_percent, direction, tracking_mode,
-              monthly_targets_json, start_date, due_date, owner_name, priority, status, notes, updated_at
-       FROM goals WHERE company_id = ? AND archived_at IS NULL
-       ORDER BY id ASC`
-    )
-    .all(companyId) as Record<string, unknown>[];
 
   const goals: Goal[] = goalRows.map((r) => ({
     id: Number(r.id),
@@ -291,16 +300,6 @@ function loadCompanyPortalSourceData(companyId: number, year: number): {
     notes: String(r.notes || ''),
     updatedAt: String(r.updated_at || ''),
   }));
-
-  const actionRows = db
-    .prepare(
-      `SELECT id, company_id, title, who, due_date, start_date, priority, status,
-              completion_percent, objective_id, indicator_id, goal_id, diagnostic_id,
-              meeting_id, created_at, updated_at
-       FROM action_plans WHERE company_id = ? AND archived_at IS NULL
-       ORDER BY due_date ASC, id ASC`
-    )
-    .all(companyId) as Record<string, unknown>[];
 
   const actions: ActionPlan[] = actionRows.map((r) => ({
     id: Number(r.id),
@@ -332,8 +331,8 @@ function loadCompanyPortalSourceData(companyId: number, year: number): {
 
   return {
     company: {
-      id: companyRow.id,
-      ownerId: companyRow.owner_id,
+      id: Number(companyRow.id),
+      ownerId: Number(companyRow.owner_id),
       tradeName: companyRow.trade_name,
       segment: companyRow.segment || '',
     },
@@ -349,15 +348,17 @@ function loadCompanyPortalSourceData(companyId: number, year: number): {
   };
 }
 
-function buildPortalPayload(params: {
+async function buildPortalPayload(params: {
   companyId: number;
   year: number;
   month: number;
   source: 'published' | 'draft';
   isPreview: boolean;
-}): ClientPortalPayload | null {
-  const config = getOrEmptyClientDashboardRow(params.companyId);
-  const data = loadCompanyPortalSourceData(params.companyId, params.year);
+}): Promise<ClientPortalPayload | null> {
+  const [config, data] = await Promise.all([
+    getOrEmptyClientDashboardRow(params.companyId),
+    loadCompanyPortalSourceData(params.companyId, params.year),
+  ]);
   if (!data.company) return null;
 
   const isPublished = config.status === 'published' && config.publishedBlocks.length > 0;
@@ -420,10 +421,10 @@ clientPortalReadRouter.get(
   '/portal/dashboard',
   requireAuth,
   requireClientPortal,
-  (req: AuthRequest, res) => {
+  asyncHandler(async (req: AuthRequest, res) => {
     const companyId = req.user!.clientCompanyId!;
     const { year, month } = parsePeriodQuery(req);
-    const payload = buildPortalPayload({
+    const payload = await buildPortalPayload({
       companyId,
       year,
       month,
@@ -437,7 +438,7 @@ clientPortalReadRouter.get(
     }
 
     res.json(payload);
-  }
+  })
 );
 
 // =========================================================================
@@ -445,55 +446,64 @@ clientPortalReadRouter.get(
 // =========================================================================
 export const clientDashboardAdminRouter = Router();
 
-clientDashboardAdminRouter.get('/companies/:companyId/client-dashboard', (req: AuthRequest, res) => {
-  const companyId = parseOwnedCompanyId(req, res);
-  if (!companyId) return;
-  res.json(getOrEmptyClientDashboardRow(companyId));
-});
+clientDashboardAdminRouter.get(
+  '/companies/:companyId/client-dashboard',
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
+    if (!companyId) return;
+    res.json(await getOrEmptyClientDashboardRow(companyId));
+  })
+);
 
-clientDashboardAdminRouter.put('/companies/:companyId/client-dashboard', (req: AuthRequest, res) => {
-  const companyId = parseOwnedCompanyId(req, res);
-  if (!companyId) return;
+clientDashboardAdminRouter.put(
+  '/companies/:companyId/client-dashboard',
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
+    if (!companyId) return;
 
-  const parsed = saveClientDashboardSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Configuração inválida.' });
-    return;
-  }
+    const parsed = saveClientDashboardSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Configuração inválida.' });
+      return;
+    }
 
-  const normalized = normalizeBlocksOrder(parsed.data.blocks as ClientDashboardBlock[]);
-  const existing = db
-    .prepare(`SELECT id FROM client_dashboards WHERE company_id = ?`)
-    .get(companyId);
+    const normalized = normalizeBlocksOrder(parsed.data.blocks as ClientDashboardBlock[]);
+    const existing = await dataAdapter.queryOne<{ id: number }>(
+      `SELECT id FROM client_dashboards WHERE company_id = ?`,
+      [companyId]
+    );
 
-  if (existing) {
-    db.prepare(
-      `UPDATE client_dashboards
-       SET draft_blocks_json = ?, updated_at = datetime('now')
-       WHERE company_id = ?`
-    ).run(JSON.stringify(normalized), companyId);
-  } else {
-    db.prepare(
-      `INSERT INTO client_dashboards (company_id, draft_blocks_json, published_blocks_json, status, updated_at)
-       VALUES (?, ?, '[]', 'draft', datetime('now'))`
-    ).run(companyId, JSON.stringify(normalized));
-  }
+    if (existing) {
+      await dataAdapter.execute(
+        `UPDATE client_dashboards
+         SET draft_blocks_json = ?, updated_at = datetime('now')
+         WHERE company_id = ?`,
+        [JSON.stringify(normalized), companyId]
+      );
+    } else {
+      await dataAdapter.execute(
+        `INSERT INTO client_dashboards (company_id, draft_blocks_json, published_blocks_json, status, updated_at)
+         VALUES (?, ?, '[]', 'draft', datetime('now'))`,
+        [companyId, JSON.stringify(normalized)]
+      );
+    }
 
-  logAudit(
-    req.user!.id,
-    companyId,
-    'update',
-    'client_dashboard',
-    `Rascunho do Dashboard do Cliente salvo (${normalized.length} bloco(s)).`
-  );
+    await logAudit(
+      req.user!.id,
+      companyId,
+      'update',
+      'client_dashboard',
+      `Rascunho do Dashboard do Cliente salvo (${normalized.length} bloco(s)).`
+    );
 
-  res.json(getOrEmptyClientDashboardRow(companyId));
-});
+    res.json(await getOrEmptyClientDashboardRow(companyId));
+  })
+);
 
 clientDashboardAdminRouter.post(
   '/companies/:companyId/client-dashboard/publish',
-  (req: AuthRequest, res) => {
-    const companyId = parseOwnedCompanyId(req, res);
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
     if (!companyId) return;
 
     let blocksToPublish: ClientDashboardBlock[];
@@ -505,7 +515,7 @@ clientDashboardAdminRouter.post(
       }
       blocksToPublish = normalizeBlocksOrder(parsed.data.blocks as ClientDashboardBlock[]);
     } else {
-      blocksToPublish = getOrEmptyClientDashboardRow(companyId).draftBlocks;
+      blocksToPublish = (await getOrEmptyClientDashboardRow(companyId)).draftBlocks;
     }
 
     if (blocksToPublish.length === 0) {
@@ -516,27 +526,30 @@ clientDashboardAdminRouter.post(
     }
 
     const serialized = JSON.stringify(blocksToPublish);
-    const existing = db
-      .prepare(`SELECT id FROM client_dashboards WHERE company_id = ?`)
-      .get(companyId);
+    const existing = await dataAdapter.queryOne<{ id: number }>(
+      `SELECT id FROM client_dashboards WHERE company_id = ?`,
+      [companyId]
+    );
 
     if (existing) {
-      db.prepare(
+      await dataAdapter.execute(
         `UPDATE client_dashboards
          SET draft_blocks_json = ?, published_blocks_json = ?, status = 'published',
              published_at = datetime('now'), published_by = ?, updated_at = datetime('now')
-         WHERE company_id = ?`
-      ).run(serialized, serialized, req.user!.id, companyId);
+         WHERE company_id = ?`,
+        [serialized, serialized, req.user!.id, companyId]
+      );
     } else {
-      db.prepare(
+      await dataAdapter.execute(
         `INSERT INTO client_dashboards (
            company_id, draft_blocks_json, published_blocks_json, status,
            published_at, published_by, updated_at
-         ) VALUES (?, ?, ?, 'published', datetime('now'), ?, datetime('now'))`
-      ).run(companyId, serialized, serialized, req.user!.id);
+         ) VALUES (?, ?, ?, 'published', datetime('now'), ?, datetime('now'))`,
+        [companyId, serialized, serialized, req.user!.id]
+      );
     }
 
-    logAudit(
+    await logAudit(
       req.user!.id,
       companyId,
       'publish',
@@ -544,23 +557,24 @@ clientDashboardAdminRouter.post(
       `Dashboard do Cliente publicado (${blocksToPublish.length} bloco(s)).`
     );
 
-    res.json(getOrEmptyClientDashboardRow(companyId));
-  }
+    res.json(await getOrEmptyClientDashboardRow(companyId));
+  })
 );
 
 clientDashboardAdminRouter.post(
   '/companies/:companyId/client-dashboard/unpublish',
-  (req: AuthRequest, res) => {
-    const companyId = parseOwnedCompanyId(req, res);
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
     if (!companyId) return;
 
-    db.prepare(
+    await dataAdapter.execute(
       `UPDATE client_dashboards
        SET status = 'draft', updated_at = datetime('now')
-       WHERE company_id = ?`
-    ).run(companyId);
+       WHERE company_id = ?`,
+      [companyId]
+    );
 
-    logAudit(
+    await logAudit(
       req.user!.id,
       companyId,
       'unpublish',
@@ -568,19 +582,19 @@ clientDashboardAdminRouter.post(
       'Publicação do Dashboard do Cliente pausada (voltou para rascunho).'
     );
 
-    res.json(getOrEmptyClientDashboardRow(companyId));
-  }
+    res.json(await getOrEmptyClientDashboardRow(companyId));
+  })
 );
 
 clientDashboardAdminRouter.get(
   '/companies/:companyId/client-dashboard/preview',
-  (req: AuthRequest, res) => {
-    const companyId = parseOwnedCompanyId(req, res);
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
     if (!companyId) return;
 
     const { year, month } = parsePeriodQuery(req);
     const source = req.query.source === 'published' ? 'published' : 'draft';
-    const payload = buildPortalPayload({
+    const payload = await buildPortalPayload({
       companyId,
       year,
       month,
@@ -594,119 +608,124 @@ clientDashboardAdminRouter.get(
     }
 
     res.json(payload);
-  }
+  })
 );
 
 // --- Client Access Accounts (RBAC) ---
 
-clientDashboardAdminRouter.get('/companies/:companyId/client-users', (req: AuthRequest, res) => {
-  const companyId = parseOwnedCompanyId(req, res);
-  if (!companyId) return;
+clientDashboardAdminRouter.get(
+  '/companies/:companyId/client-users',
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
+    if (!companyId) return;
 
-  const rows = db
-    .prepare(
+    const rows = await dataAdapter.queryAll<{
+      id: number;
+      name: string;
+      email: string;
+      client_company_id: number;
+      is_active: number;
+      last_login_at: string | null;
+      created_at: string;
+    }>(
       `SELECT id, name, email, client_company_id, is_active, last_login_at, created_at
        FROM users
        WHERE role = 'CLIENT' AND client_company_id = ?
-       ORDER BY created_at DESC`
-    )
-    .all(companyId) as {
-    id: number;
-    name: string;
-    email: string;
-    client_company_id: number;
-    is_active: number;
-    last_login_at: string | null;
-    created_at: string;
-  }[];
+       ORDER BY created_at DESC`,
+      [companyId]
+    );
 
-  const users: ClientPortalUser[] = rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    email: r.email,
-    companyId: r.client_company_id,
-    isActive: Boolean(r.is_active),
-    lastLoginAt: r.last_login_at,
-    createdAt: r.created_at,
-  }));
+    const users: ClientPortalUser[] = rows.map((r) => ({
+      id: Number(r.id),
+      name: r.name,
+      email: r.email,
+      companyId: Number(r.client_company_id),
+      isActive: Boolean(r.is_active),
+      lastLoginAt: r.last_login_at,
+      createdAt: r.created_at,
+    }));
 
-  res.json({ users });
-});
+    res.json({ users });
+  })
+);
 
-clientDashboardAdminRouter.post('/companies/:companyId/client-users', (req: AuthRequest, res) => {
-  const companyId = parseOwnedCompanyId(req, res);
-  if (!companyId) return;
+clientDashboardAdminRouter.post(
+  '/companies/:companyId/client-users',
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
+    if (!companyId) return;
 
-  const parsed = createClientUserSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
-    return;
-  }
+    const parsed = createClientUserSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
+      return;
+    }
 
-  const cleanEmail = parsed.data.email.toLowerCase();
-  const existing = db.prepare(`SELECT id FROM users WHERE email = ?`).get(cleanEmail);
-  if (existing) {
-    res.status(409).json({ error: 'Já existe um usuário cadastrado com este e-mail.' });
-    return;
-  }
+    const cleanEmail = parsed.data.email.toLowerCase();
+    const existing = await dataAdapter.queryOne<{ id: number }>(
+      `SELECT id FROM users WHERE email = ?`,
+      [cleanEmail]
+    );
+    if (existing) {
+      res.status(409).json({ error: 'Já existe um usuário cadastrado com este e-mail.' });
+      return;
+    }
 
-  // Client accounts use scrypt hashed password; recovery is managed directly by the consultant
-  const result = db
-    .prepare(
+    const result = await dataAdapter.execute(
       `INSERT INTO users (
          name, email, password_hash, recovery_hash, role, title,
          client_company_id, is_active, invited_by
-       ) VALUES (?, ?, ?, ?, 'CLIENT', 'Cliente', ?, 1, ?)`
-    )
-    .run(
-      parsed.data.name,
-      cleanEmail,
-      hashSecret(parsed.data.password),
-      hashSecret(`client-managed-${companyId}-${Date.now()}`),
-      companyId,
-      req.user!.id
+       ) VALUES (?, ?, ?, ?, 'CLIENT', 'Cliente', ?, 1, ?)`,
+      [
+        parsed.data.name,
+        cleanEmail,
+        hashSecret(parsed.data.password),
+        hashSecret(`client-managed-${companyId}-${Date.now()}`),
+        companyId,
+        req.user!.id,
+      ]
     );
 
-  const created = db
-    .prepare(
+    const created = (await dataAdapter.queryOne<{
+      id: number;
+      name: string;
+      email: string;
+      client_company_id: number;
+      is_active: number;
+      last_login_at: string | null;
+      created_at: string;
+    }>(
       `SELECT id, name, email, client_company_id, is_active, last_login_at, created_at
-       FROM users WHERE id = ?`
-    )
-    .get(Number(result.lastInsertRowid)) as {
-    id: number;
-    name: string;
-    email: string;
-    client_company_id: number;
-    is_active: number;
-    last_login_at: string | null;
-    created_at: string;
-  };
+       FROM users WHERE id = ?`,
+      [Number(result.lastInsertRowid)]
+    ))!;
 
-  logAudit(
-    req.user!.id,
-    companyId,
-    'create',
-    'client_user',
-    `Acesso ao Portal do Cliente criado para ${created.name} (${created.email}).`
-  );
+    await logAudit(
+      req.user!.id,
+      companyId,
+      'create',
+      'client_user',
+      `Acesso ao Portal do Cliente criado para ${created.name} (${created.email}).`
+    );
 
-  res.status(201).json({
-    user: {
-      id: created.id,
-      name: created.name,
-      email: created.email,
-      companyId: created.client_company_id,
-      isActive: Boolean(created.is_active),
-      lastLoginAt: created.last_login_at,
-      createdAt: created.created_at,
-    } satisfies ClientPortalUser,
-  });
-});
+    res.status(201).json({
+      user: {
+        id: Number(created.id),
+        name: created.name,
+        email: created.email,
+        companyId: Number(created.client_company_id),
+        isActive: Boolean(created.is_active),
+        lastLoginAt: created.last_login_at,
+        createdAt: created.created_at,
+      } satisfies ClientPortalUser,
+    });
+  })
+);
 
 clientDashboardAdminRouter.put(
   '/companies/:companyId/client-users/:userId',
-  (req: AuthRequest, res) => {
-    const companyId = parseOwnedCompanyId(req, res);
+  asyncHandler(async (req: AuthRequest, res) => {
+    const companyId = await parseOwnedCompanyId(req, res);
     if (!companyId) return;
 
     const userId = Number(req.params.userId);
@@ -721,14 +740,16 @@ clientDashboardAdminRouter.put(
       return;
     }
 
-    const target = db
-      .prepare(
-        `SELECT id, name, email, is_active FROM users
-         WHERE id = ? AND role = 'CLIENT' AND client_company_id = ?`
-      )
-      .get(userId, companyId) as
-      | { id: number; name: string; email: string; is_active: number }
-      | undefined;
+    const target = await dataAdapter.queryOne<{
+      id: number;
+      name: string;
+      email: string;
+      is_active: number;
+    }>(
+      `SELECT id, name, email, is_active FROM users
+       WHERE id = ? AND role = 'CLIENT' AND client_company_id = ?`,
+      [userId, companyId]
+    );
 
     if (!target) {
       res.status(404).json({ error: 'Acesso de cliente não encontrado nesta empresa.' });
@@ -740,21 +761,18 @@ clientDashboardAdminRouter.put(
       parsed.data.isActive !== undefined ? (parsed.data.isActive ? 1 : 0) : target.is_active;
 
     if (parsed.data.newPassword) {
-      db.prepare(
-        `UPDATE users SET name = ?, is_active = ?, password_hash = ? WHERE id = ? AND client_company_id = ?`
-      ).run(nextName, nextActive, hashSecret(parsed.data.newPassword), userId, companyId);
+      await dataAdapter.execute(
+        `UPDATE users SET name = ?, is_active = ?, password_hash = ? WHERE id = ? AND client_company_id = ?`,
+        [nextName, nextActive, hashSecret(parsed.data.newPassword), userId, companyId]
+      );
     } else {
-      db.prepare(
-        `UPDATE users SET name = ?, is_active = ? WHERE id = ? AND client_company_id = ?`
-      ).run(nextName, nextActive, userId, companyId);
+      await dataAdapter.execute(
+        `UPDATE users SET name = ?, is_active = ? WHERE id = ? AND client_company_id = ?`,
+        [nextName, nextActive, userId, companyId]
+      );
     }
 
-    const updated = db
-      .prepare(
-        `SELECT id, name, email, client_company_id, is_active, last_login_at, created_at
-         FROM users WHERE id = ?`
-      )
-      .get(userId) as {
+    const updated = (await dataAdapter.queryOne<{
       id: number;
       name: string;
       email: string;
@@ -762,9 +780,13 @@ clientDashboardAdminRouter.put(
       is_active: number;
       last_login_at: string | null;
       created_at: string;
-    };
+    }>(
+      `SELECT id, name, email, client_company_id, is_active, last_login_at, created_at
+       FROM users WHERE id = ?`,
+      [userId]
+    ))!;
 
-    logAudit(
+    await logAudit(
       req.user!.id,
       companyId,
       'update',
@@ -774,14 +796,14 @@ clientDashboardAdminRouter.put(
 
     res.json({
       user: {
-        id: updated.id,
+        id: Number(updated.id),
         name: updated.name,
         email: updated.email,
-        companyId: updated.client_company_id,
+        companyId: Number(updated.client_company_id),
         isActive: Boolean(updated.is_active),
         lastLoginAt: updated.last_login_at,
         createdAt: updated.created_at,
       } satisfies ClientPortalUser,
     });
-  }
+  })
 );

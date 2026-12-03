@@ -1,36 +1,26 @@
-import fs from 'fs';
-import path from 'path';
-import { DatabaseSync } from 'node:sqlite';
+import { dataAdapter } from './dal/index.ts';
+import { assertSafeIdentifier } from './dal/sqlDialect.ts';
 import { env } from './env.ts';
 import {
   evaluateFormula,
   sortIndicatorsTopologically,
 } from '../src/utils/formulaEngine.ts';
 import {
+  ensureTableColumn,
   runPhase1AdditiveMigrations,
   runPhase2AdditiveMigrations,
   runPhase3AdditiveMigrations,
 } from './migrations.ts';
 
-if (env.dbClient !== 'sqlite') {
-  throw new Error(
-    `BPH_DB_CLIENT="${env.dbClient}" ainda não está ativo. Mantenha BPH_DB_CLIENT=sqlite até a migração futura para PostgreSQL.`
-  );
-}
-
 export const DB_PATH = env.dbPath;
-const DB_PARENT_DIR = path.dirname(DB_PATH);
-if (!fs.existsSync(DB_PARENT_DIR)) {
-  fs.mkdirSync(DB_PARENT_DIR, { recursive: true });
-}
 
-export const db = new DatabaseSync(DB_PATH);
+export async function initializeDatabase(): Promise<void> {
+  if (dataAdapter.dialect === 'postgres') {
+    const safeSchema = assertSafeIdentifier(env.dbSchema, 'BPH_DB_SCHEMA');
+    await dataAdapter.execRaw(`CREATE SCHEMA IF NOT EXISTS "${safeSchema}";`);
+  }
 
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA journal_mode = WAL;');
-
-export function initializeDatabase(): void {
-  db.exec(`
+  await dataAdapter.execRaw(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -521,64 +511,101 @@ export function initializeDatabase(): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_tickets_company ON support_tickets(company_id);
+
+    -- Controle de acesso único & notificações administrativas
+    CREATE TABLE IF NOT EXISTS access_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      requester_name TEXT NOT NULL DEFAULT '',
+      requester_email TEXT NOT NULL,
+      company_name TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT '',
+      requested_password_hash TEXT NOT NULL DEFAULT '',
+      request_type TEXT NOT NULL DEFAULT 'manual_request',
+      status TEXT NOT NULL DEFAULT 'pending',
+      ip_address TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT '',
+      email_sent INTEGER NOT NULL DEFAULT 0,
+      email_error TEXT NOT NULL DEFAULT '',
+      reviewed_by_user_id INTEGER,
+      review_note TEXT NOT NULL DEFAULT '',
+      reviewed_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (reviewed_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_access_requests_status ON access_requests(status, created_at);
+    CREATE INDEX IF NOT EXISTS idx_access_requests_email ON access_requests(requester_email);
+
+    CREATE TABLE IF NOT EXISTS admin_notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      access_request_id INTEGER,
+      category TEXT NOT NULL DEFAULT 'access_request',
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      requester_email TEXT NOT NULL DEFAULT '',
+      is_read INTEGER NOT NULL DEFAULT 0,
+      email_sent INTEGER NOT NULL DEFAULT 0,
+      read_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (access_request_id) REFERENCES access_requests(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_admin_notifications_read ON admin_notifications(is_read, created_at);
   `);
 
   // Safe non-destructive column migrations for existing databases
-  const ensureColumn = (table: string, column: string, definition: string) => {
-    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-    if (!cols.some((c) => c.name === column)) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-    }
-  };
+  await ensureTableColumn('mind_maps', 'description', `TEXT DEFAULT ''`);
+  await ensureTableColumn('mind_maps', 'purpose', `TEXT DEFAULT ''`);
+  await ensureTableColumn('mind_maps', 'layout_mode', `TEXT NOT NULL DEFAULT 'free'`);
+  await ensureTableColumn('mind_maps', 'layout_type', `TEXT NOT NULL DEFAULT 'radial'`);
+  await ensureTableColumn('mind_maps', 'viewport_json', `TEXT NOT NULL DEFAULT '{"x":0,"y":0,"zoom":0.85}'`);
+  await ensureTableColumn('mind_maps', 'archived_at', `TEXT DEFAULT NULL`);
+  await ensureTableColumn('mind_maps', 'created_at', `TEXT NOT NULL DEFAULT ''`);
 
-  ensureColumn('mind_maps', 'description', `TEXT DEFAULT ''`);
-  ensureColumn('mind_maps', 'purpose', `TEXT DEFAULT ''`);
-  ensureColumn('mind_maps', 'layout_mode', `TEXT NOT NULL DEFAULT 'free'`);
-  ensureColumn('mind_maps', 'layout_type', `TEXT NOT NULL DEFAULT 'radial'`);
-  ensureColumn('mind_maps', 'viewport_json', `TEXT NOT NULL DEFAULT '{"x":0,"y":0,"zoom":0.85}'`);
-  ensureColumn('mind_maps', 'archived_at', `TEXT DEFAULT NULL`);
-  ensureColumn('mind_maps', 'created_at', `TEXT NOT NULL DEFAULT ''`);
+  await ensureTableColumn('strategic_objectives', 'scenario_id', `INTEGER DEFAULT NULL`);
+  await ensureTableColumn('goals', 'scenario_id', `INTEGER DEFAULT NULL`);
+  await ensureTableColumn('goals', 'tracking_mode', `TEXT NOT NULL DEFAULT 'snapshot'`);
+  await ensureTableColumn('action_plans', 'scenario_id', `INTEGER DEFAULT NULL`);
+  await ensureTableColumn('access_requests', 'requested_password_hash', `TEXT NOT NULL DEFAULT ''`);
 
-  ensureColumn('strategic_objectives', 'scenario_id', `INTEGER DEFAULT NULL`);
-  ensureColumn('goals', 'scenario_id', `INTEGER DEFAULT NULL`);
-  ensureColumn('goals', 'tracking_mode', `TEXT NOT NULL DEFAULT 'snapshot'`);
-  ensureColumn('action_plans', 'scenario_id', `INTEGER DEFAULT NULL`);
-
-  // Run additive Phase 1, Phase 2 & Phase 3 migrations (automatic SQLite backup before each pending phase)
-  runPhase1AdditiveMigrations(db, DB_PATH);
-  runPhase2AdditiveMigrations(db, DB_PATH);
-  runPhase3AdditiveMigrations(db, DB_PATH);
+  // Run additive Phase 1, Phase 2 & Phase 3 migrations
+  await runPhase1AdditiveMigrations(DB_PATH);
+  await runPhase2AdditiveMigrations(DB_PATH);
+  await runPhase3AdditiveMigrations(DB_PATH);
 }
 
-export function logAudit(
+export async function logAudit(
   ownerId: number,
   companyId: number | null,
   action: string,
   entity: string,
   summary: string
-): void {
-  db.prepare(
-    `INSERT INTO audit_logs (owner_id, company_id, action, entity, summary) VALUES (?, ?, ?, ?, ?)`
-  ).run(ownerId, companyId, action, entity, summary);
+): Promise<void> {
+  await dataAdapter.execute(
+    `INSERT INTO audit_logs (owner_id, company_id, action, entity, summary) VALUES (?, ?, ?, ?, ?)`,
+    [ownerId, companyId, action, entity, summary]
+  );
 }
 
 /**
  * Recalculates all calculated/accumulated/comparative indicators for a company across given years
  * in topological dependency order and persists results into monthly_entries.
  */
-export function recalculateCompanyFormulas(companyId: number, years?: number[]): void {
-  const rawIndicators = db
-    .prepare(
-      `SELECT id, code, type, formula, unit, target_value FROM indicators WHERE company_id = ? AND archived_at IS NULL`
-    )
-    .all(companyId) as {
+export async function recalculateCompanyFormulas(
+  companyId: number,
+  years?: number[]
+): Promise<void> {
+  const rawIndicators = await dataAdapter.queryAll<{
     id: number;
     code: string;
     type: string;
     formula: string;
     unit: string;
     target_value: number | null;
-  }[];
+  }>(
+    `SELECT id, code, type, formula, unit, target_value FROM indicators WHERE company_id = ? AND archived_at IS NULL`,
+    [companyId]
+  );
 
   const calcIndicators = sortIndicatorsTopologically(
     rawIndicators.filter((i) => i.formula && i.formula.trim().length > 0)
@@ -588,10 +615,11 @@ export function recalculateCompanyFormulas(companyId: number, years?: number[]):
   // Determine years to recalculate
   let targetYears = years && years.length > 0 ? [...new Set(years)] : [];
   if (targetYears.length === 0) {
-    const yearRows = db
-      .prepare(`SELECT DISTINCT year FROM monthly_entries WHERE company_id = ? ORDER BY year ASC`)
-      .all(companyId) as { year: number }[];
-    targetYears = yearRows.map((r) => r.year);
+    const yearRows = await dataAdapter.queryAll<{ year: number }>(
+      `SELECT DISTINCT year FROM monthly_entries WHERE company_id = ? ORDER BY year ASC`,
+      [companyId]
+    );
+    targetYears = yearRows.map((r) => Number(r.year));
   }
   if (targetYears.length === 0) return;
   targetYears.sort((a, b) => a - b);
@@ -599,85 +627,88 @@ export function recalculateCompanyFormulas(companyId: number, years?: number[]):
   // Load all entries for the company (including prior year for PREV)
   const minYear = targetYears[0] - 1;
   const maxYear = targetYears[targetYears.length - 1];
-  const entryRows = db
-    .prepare(
-      `SELECT indicator_id, year, month, value FROM monthly_entries WHERE company_id = ? AND year >= ? AND year <= ?`
-    )
-    .all(companyId, minYear, maxYear) as {
+  const entryRows = await dataAdapter.queryAll<{
     indicator_id: number;
     year: number;
     month: number;
     value: number | null;
-  }[];
+  }>(
+    `SELECT indicator_id, year, month, value FROM monthly_entries WHERE company_id = ? AND year >= ? AND year <= ?`,
+    [companyId, minYear, maxYear]
+  );
 
-  const codeById = new Map(rawIndicators.map((i) => [i.id, i.code]));
+  const codeById = new Map(rawIndicators.map((i) => [Number(i.id), i.code]));
   // map key: `${code}|${year}|${month}` -> number | null
   const valMap = new Map<string, number | null>();
   for (const row of entryRows) {
-    const code = codeById.get(row.indicator_id);
+    const code = codeById.get(Number(row.indicator_id));
     if (code) {
-      valMap.set(`${code}|${row.year}|${row.month}`, row.value);
+      valMap.set(
+        `${code}|${Number(row.year)}|${Number(row.month)}`,
+        row.value === null || row.value === undefined ? null : Number(row.value)
+      );
     }
   }
 
-  const upsertStmt = db.prepare(`
-    INSERT INTO monthly_entries (company_id, indicator_id, year, month, value, source, notes, is_calculated, updated_at)
-    VALUES (?, ?, ?, ?, ?, 'Fórmula automática', '', 1, datetime('now'))
-    ON CONFLICT(company_id, indicator_id, year, month)
-    DO UPDATE SET value = excluded.value, is_calculated = 1, updated_at = datetime('now')
-  `);
-
-  for (const year of targetYears) {
-    for (let month = 1; month <= 12; month++) {
-      for (const ind of calcIndicators) {
-        const result = evaluateFormula(ind.formula, {
-          getCurrentValue: (code) => {
-            const k = `${code}|${year}|${month}`;
-            return valMap.has(k) ? (valMap.get(k) ?? null) : null;
-          },
-          getPreviousValue: (code) => {
-            const pm = month === 1 ? 12 : month - 1;
-            const py = month === 1 ? year - 1 : year;
-            const k = `${code}|${py}|${pm}`;
-            return valMap.has(k) ? (valMap.get(k) ?? null) : null;
-          },
-          getYtdValue: (code) => {
-            let sum = 0;
-            let count = 0;
-            for (let m = 1; m <= month; m++) {
-              const v = valMap.get(`${code}|${year}|${m}`);
-              if (v !== null && v !== undefined) {
-                sum += v;
-                count++;
+  await dataAdapter.transaction(async (tx) => {
+    for (const year of targetYears) {
+      for (let month = 1; month <= 12; month++) {
+        for (const ind of calcIndicators) {
+          const result = evaluateFormula(ind.formula, {
+            getCurrentValue: (code) => {
+              const k = `${code}|${year}|${month}`;
+              return valMap.has(k) ? (valMap.get(k) ?? null) : null;
+            },
+            getPreviousValue: (code) => {
+              const pm = month === 1 ? 12 : month - 1;
+              const py = month === 1 ? year - 1 : year;
+              const k = `${code}|${py}|${pm}`;
+              return valMap.has(k) ? (valMap.get(k) ?? null) : null;
+            },
+            getYtdValue: (code) => {
+              let sum = 0;
+              let count = 0;
+              for (let m = 1; m <= month; m++) {
+                const v = valMap.get(`${code}|${year}|${m}`);
+                if (v !== null && v !== undefined) {
+                  sum += v;
+                  count++;
+                }
               }
-            }
-            return count > 0 ? sum : null;
-          },
-          getAvgValue: (code) => {
-            let sum = 0;
-            let count = 0;
-            for (let m = 1; m <= month; m++) {
-              const v = valMap.get(`${code}|${year}|${m}`);
-              if (v !== null && v !== undefined) {
-                sum += v;
-                count++;
+              return count > 0 ? sum : null;
+            },
+            getAvgValue: (code) => {
+              let sum = 0;
+              let count = 0;
+              for (let m = 1; m <= month; m++) {
+                const v = valMap.get(`${code}|${year}|${m}`);
+                if (v !== null && v !== undefined) {
+                  sum += v;
+                  count++;
+                }
               }
-            }
-            return count > 0 ? sum / count : null;
-          },
-        });
+              return count > 0 ? sum / count : null;
+            },
+          });
 
-        valMap.set(`${ind.code}|${year}|${month}`, result.value);
-        if (result.value !== null) {
-          upsertStmt.run(companyId, ind.id, year, month, result.value);
-        } else {
-          // Clear stale calculated value if dependencies were cleared
-          db.prepare(
-            `UPDATE monthly_entries SET value = NULL, updated_at = datetime('now')
-             WHERE company_id = ? AND indicator_id = ? AND year = ? AND month = ? AND is_calculated = 1`
-          ).run(companyId, ind.id, year, month);
+          valMap.set(`${ind.code}|${year}|${month}`, result.value);
+          if (result.value !== null) {
+            await tx.execute(
+              `INSERT INTO monthly_entries (company_id, indicator_id, year, month, value, source, notes, is_calculated, updated_at)
+               VALUES (?, ?, ?, ?, ?, 'Fórmula automática', '', 1, datetime('now'))
+               ON CONFLICT(company_id, indicator_id, year, month)
+               DO UPDATE SET value = excluded.value, is_calculated = 1, updated_at = datetime('now')`,
+              [companyId, ind.id, year, month, result.value]
+            );
+          } else {
+            await tx.execute(
+              `UPDATE monthly_entries SET value = NULL, updated_at = datetime('now')
+               WHERE company_id = ? AND indicator_id = ? AND year = ? AND month = ? AND is_calculated = 1`,
+              [companyId, ind.id, year, month]
+            );
+          }
         }
       }
     }
-  }
+  });
 }

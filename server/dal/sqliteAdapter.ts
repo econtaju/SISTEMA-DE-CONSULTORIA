@@ -1,8 +1,10 @@
+import fs from 'fs';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type {
   DataAdapter,
   DatabaseEngineInfo,
   ExecuteResult,
+  QueryExecutor,
   SqlParam,
 } from './types.ts';
 
@@ -13,17 +15,26 @@ import type {
 export class SqliteDataAdapter implements DataAdapter {
   public readonly dialect = 'sqlite' as const;
 
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly dbPath: string
+  ) {}
 
-  queryOne<T = Record<string, unknown>>(sql: string, params: SqlParam[] = []): T | undefined {
+  async queryOne<T = Record<string, unknown>>(
+    sql: string,
+    params: SqlParam[] = []
+  ): Promise<T | undefined> {
     return this.db.prepare(sql).get(...(params as SQLInputValue[])) as T | undefined;
   }
 
-  queryAll<T = Record<string, unknown>>(sql: string, params: SqlParam[] = []): T[] {
+  async queryAll<T = Record<string, unknown>>(
+    sql: string,
+    params: SqlParam[] = []
+  ): Promise<T[]> {
     return this.db.prepare(sql).all(...(params as SQLInputValue[])) as T[];
   }
 
-  execute(sql: string, params: SqlParam[] = []): ExecuteResult {
+  async execute(sql: string, params: SqlParam[] = []): Promise<ExecuteResult> {
     const info = this.db.prepare(sql).run(...(params as SQLInputValue[]));
     return {
       changes: Number(info.changes ?? 0),
@@ -34,10 +45,14 @@ export class SqliteDataAdapter implements DataAdapter {
     };
   }
 
-  transaction<T>(fn: () => T): T {
+  async execRaw(sql: string): Promise<void> {
+    this.db.exec(sql);
+  }
+
+  async transaction<T>(fn: (tx: QueryExecutor) => Promise<T>): Promise<T> {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const result = fn();
+      const result = await fn(this);
       this.db.exec('COMMIT');
       return result;
     } catch (err) {
@@ -50,19 +65,19 @@ export class SqliteDataAdapter implements DataAdapter {
     }
   }
 
-  healthCheck(): boolean {
+  async healthCheck(): Promise<boolean> {
     try {
-      const row = this.queryOne<{ ok: number }>('SELECT 1 as ok');
+      const row = await this.queryOne<{ ok: number }>('SELECT 1 as ok');
       return row?.ok === 1;
     } catch {
       return false;
     }
   }
 
-  getEngineInfo(): DatabaseEngineInfo {
+  async getEngineInfo(): Promise<DatabaseEngineInfo> {
     let journalMode = 'WAL';
     try {
-      const row = this.queryOne<{ journal_mode?: string }>('PRAGMA journal_mode;');
+      const row = await this.queryOne<{ journal_mode?: string }>('PRAGMA journal_mode;');
       if (row?.journal_mode) {
         journalMode = row.journal_mode.toUpperCase();
       }
@@ -75,5 +90,23 @@ export class SqliteDataAdapter implements DataAdapter {
       journalMode,
       dalReadyForPostgres: true,
     };
+  }
+
+  async getDatabaseSizeBytes(): Promise<number> {
+    let total = 0;
+    for (const candidate of [this.dbPath, `${this.dbPath}-wal`, `${this.dbPath}-shm`]) {
+      if (fs.existsSync(candidate)) {
+        total += fs.statSync(candidate).size;
+      }
+    }
+    return total;
+  }
+
+  async close(): Promise<void> {
+    try {
+      this.db.close();
+    } catch {
+      // already closed
+    }
   }
 }

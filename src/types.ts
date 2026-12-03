@@ -1606,3 +1606,51 @@ export interface BackupStatusResponse {
   };
   backups: BackupFileInfo[];
 }
+
+// =============================
+// ACCESS CONTROL & NOTIFICATIONS
+// =============================
+export interface AdminNotificationItem {
+  id: number;
+  accessRequestId: number | null;
+  category: 'manual_request' | 'blocked_login' | 'blocked_setup' | 'blocked_portal' | 'test_email' | string;
+  title: string;
+  message: string;
+  requesterEmail: string;
+  isRead: boolean;
+  emailSent: boolean;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface AccessRequestItem {
+  id: number;
+  requesterName: string;
+  requesterEmail: string;
+  companyName: string;
+  reason: string;
+  requestType: 'manual_request' | 'blocked_login' | 'blocked_setup' | 'blocked_portal' | string;
+  status: 'pending' | 'approved' | 'rejected' | string;
+  ipAddress: string;
+  emailSent: boolean;
+  emailError: string;
+  reviewNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface AdminNotificationsResponse {
+  unreadCount: number;
+  pendingCount: number;
+  security: {
+    singleUserMode: boolean;
+    adminAllowedEmail: string;
+    adminNotifyEmail: string;
+    soleAdminEmail: string;
+    effectiveRecipientEmail: string;
+    resendConfigured: boolean;
+    resendFromEmail: string;
+  };
+  notifications: AdminNotificationItem[];
+  requests: AccessRequestItem[];
+}

@@ -1,4 +1,5 @@
-import { db, recalculateCompanyFormulas, logAudit } from './db.ts';
+import { dataAdapter } from './dal/index.ts';
+import { recalculateCompanyFormulas, logAudit } from './db.ts';
 import {
   DEFAULT_CONSULTING_TYPES,
   INITIAL_INDICATOR_CATEGORIES,
@@ -11,59 +12,60 @@ import {
  * for a newly created consultant administrator, keeping demo records clearly flagged (`is_demo = 1`)
  * and completely isolated from real companies created by the consultant.
  */
-export function seedOwnerDefaults(ownerId: number): void {
+export async function seedOwnerDefaults(ownerId: number): Promise<void> {
   // Consulting types
-  const insertType = db.prepare(
-    `INSERT OR IGNORE INTO consulting_types (owner_id, name) VALUES (?, ?)`
-  );
   for (const t of DEFAULT_CONSULTING_TYPES) {
-    insertType.run(ownerId, t);
+    await dataAdapter.execute(
+      `INSERT OR IGNORE INTO consulting_types (owner_id, name) VALUES (?, ?)`,
+      [ownerId, t]
+    );
   }
 
   // System reusable templates
-  const existingTemplates = db
-    .prepare(`SELECT COUNT(*) as c FROM templates WHERE owner_id = ?`)
-    .get(ownerId) as { c: number };
-  if (existingTemplates.c === 0) {
-    const insertTpl = db.prepare(`
-      INSERT INTO templates (owner_id, name, category, description, is_system, payload_json)
-      VALUES (?, ?, ?, ?, 1, ?)
-    `);
+  const existingTemplates = await dataAdapter.queryOne<{ c: number }>(
+    `SELECT COUNT(*) as c FROM templates WHERE owner_id = ?`,
+    [ownerId]
+  );
+  if (Number(existingTemplates?.c ?? 0) === 0) {
     for (const tpl of SYSTEM_TEMPLATES) {
       const inds = PREDEFINED_INDICATORS.filter((p) =>
         tpl.indicatorCodes.includes(p.code)
       );
-      insertTpl.run(
-        ownerId,
-        tpl.name,
-        tpl.category,
-        tpl.description,
-        JSON.stringify({ indicators: inds })
+      await dataAdapter.execute(
+        `INSERT INTO templates (owner_id, name, category, description, is_system, payload_json)
+         VALUES (?, ?, ?, ?, 1, ?)`,
+        [
+          ownerId,
+          tpl.name,
+          tpl.category,
+          tpl.description,
+          JSON.stringify({ indicators: inds }),
+        ]
       );
     }
   }
 
   // Only seed demo companies if user has zero companies
-  const existingCompanies = db
-    .prepare(`SELECT COUNT(*) as c FROM companies WHERE owner_id = ?`)
-    .get(ownerId) as { c: number };
-  if (existingCompanies.c > 0) return;
+  const existingCompanies = await dataAdapter.queryOne<{ c: number }>(
+    `SELECT COUNT(*) as c FROM companies WHERE owner_id = ?`,
+    [ownerId]
+  );
+  if (Number(existingCompanies?.c ?? 0) > 0) return;
 
-  seedVerticeDemo(ownerId);
-  seedApiceDemo(ownerId);
+  await dataAdapter.transaction(async () => {
+    await seedVerticeDemo(ownerId);
+    await seedApiceDemo(ownerId);
+  });
 }
 
-export function bootstrapCompanyDefaults(companyId: number): void {
-  const insCat = db.prepare(
-    `INSERT OR IGNORE INTO indicator_categories (company_id, name, color) VALUES (?, ?, ?)`
-  );
+export async function bootstrapCompanyDefaults(companyId: number): Promise<void> {
   for (const cat of INITIAL_INDICATOR_CATEGORIES) {
-    insCat.run(companyId, cat.name, cat.color);
+    await dataAdapter.execute(
+      `INSERT OR IGNORE INTO indicator_categories (company_id, name, color) VALUES (?, ?, ?)`,
+      [companyId, cat.name, cat.color]
+    );
   }
 
-  const insDept = db.prepare(
-    `INSERT OR IGNORE INTO departments (company_id, name, manager) VALUES (?, ?, ?)`
-  );
   for (const d of [
     'Diretoria',
     'Financeiro',
@@ -73,13 +75,17 @@ export function bootstrapCompanyDefaults(companyId: number): void {
     'Operações / Estoque',
     'Recursos Humanos',
   ]) {
-    insDept.run(companyId, d, '');
+    await dataAdapter.execute(
+      `INSERT OR IGNORE INTO departments (company_id, name, manager) VALUES (?, ?, ?)`,
+      [companyId, d, '']
+    );
   }
 
   // Ensure a default BSC Mind Map exists for every company
-  const existingMap = db
-    .prepare(`SELECT id FROM mind_maps WHERE company_id = ?`)
-    .get(companyId);
+  const existingMap = await dataAdapter.queryOne<{ id: number }>(
+    `SELECT id FROM mind_maps WHERE company_id = ?`,
+    [companyId]
+  );
   if (!existingMap) {
     const defaultNodes = [
       {
@@ -148,28 +154,27 @@ export function bootstrapCompanyDefaults(companyId: number): void {
       { id: 'e-root-proc', source: 'root', target: 'persp-proc' },
       { id: 'e-root-apr', source: 'root', target: 'persp-apr' },
     ];
-    db.prepare(
-      `INSERT INTO mind_maps (company_id, name, nodes_json, edges_json) VALUES (?, ?, ?, ?)`
-    ).run(
-      companyId,
-      'Mapa Mental de Diagnóstico BSC',
-      JSON.stringify(defaultNodes),
-      JSON.stringify(defaultEdges)
+    await dataAdapter.execute(
+      `INSERT INTO mind_maps (company_id, name, nodes_json, edges_json) VALUES (?, ?, ?, ?)`,
+      [
+        companyId,
+        'Mapa Mental de Diagnóstico BSC',
+        JSON.stringify(defaultNodes),
+        JSON.stringify(defaultEdges),
+      ]
     );
   }
 }
 
-function seedVerticeDemo(ownerId: number): void {
-  const res = db
-    .prepare(`
-      INSERT INTO companies (
-        owner_id, legal_name, trade_name, cnpj, logo_url, segment, tax_regime,
-        contact_name, phone, email, city, state, consulting_start_date,
-        consulting_types_json, monitoring_frequency, description, notes,
-        status, is_demo, mission, vision, values_text
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-    `)
-    .run(
+async function seedVerticeDemo(ownerId: number): Promise<void> {
+  const res = await dataAdapter.execute(
+    `INSERT INTO companies (
+      owner_id, legal_name, trade_name, cnpj, logo_url, segment, tax_regime,
+      contact_name, phone, email, city, state, consulting_start_date,
+      consulting_types_json, monitoring_frequency, description, notes,
+      status, is_demo, mission, vision, values_text
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+    [
       ownerId,
       'Vértice Comércio e Distribuição de Materiais Ltda',
       'Vértice Distribuição [Demo]',
@@ -190,116 +195,127 @@ function seedVerticeDemo(ownerId: number): void {
       'ativo',
       'Fornecer insumos industriais e comerciais com agilidade logística e rentabilidade sustentável.',
       'Ser referência regional em eficiência logística e margem operacional até 2028.',
-      'Disciplina financeira, transparência com clientes, melhoria contínua e meritocracia.'
-    );
+      'Disciplina financeira, transparência com clientes, melhoria contínua e meritocracia.',
+    ]
+  );
   const companyId = Number(res.lastInsertRowid);
-  bootstrapCompanyDefaults(companyId);
+  await bootstrapCompanyDefaults(companyId);
 
   // Strategic Objectives (BSC)
-  const insObj = db.prepare(`
+  const insObjSql = `
     INSERT INTO strategic_objectives (
       company_id, name, description, perspective, department, justification,
       owner_name, start_date, due_date, priority, status, weight, initiatives_json
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  `;
   const objFin1 = Number(
-    insObj.run(
-      companyId,
-      'Elevar a Margem de Contribuição para 35%',
-      'Revisar política de precificação, descontos comerciais e custos de aquisição com fornecedores.',
-      'financeira',
-      'Controladoria',
-      'Margem pressionada por descontos sem alçada e aumento do CMV.',
-      'Carlos Eduardo',
-      '2026-01-01',
-      '2026-12-31',
-      'critica',
-      'em_andamento',
-      30,
-      JSON.stringify([
-        'Revisar tabela de preços por curva ABC',
-        'Renegociar contratos com os 10 maiores fornecedores',
+    (
+      await dataAdapter.execute(insObjSql, [
+        companyId,
+        'Elevar a Margem de Contribuição para 35%',
+        'Revisar política de precificação, descontos comerciais e custos de aquisição com fornecedores.',
+        'financeira',
+        'Controladoria',
+        'Margem pressionada por descontos sem alçada e aumento do CMV.',
+        'Carlos Eduardo',
+        '2026-01-01',
+        '2026-12-31',
+        'critica',
+        'em_andamento',
+        30,
+        JSON.stringify([
+          'Revisar tabela de preços por curva ABC',
+          'Renegociar contratos com os 10 maiores fornecedores',
+        ]),
       ])
     ).lastInsertRowid
   );
   const objFin2 = Number(
-    insObj.run(
-      companyId,
-      'Aumentar Geração de EBITDA e Caixa Operacional',
-      'Sustentar EBITDA acima de 16% sobre a receita líquida mantendo despesas fixas controladas.',
-      'financeira',
-      'Financeiro',
-      'Fortalecer capital de giro para financiar expansão sem endividamento caro.',
-      'Fernanda Lima',
-      '2026-01-01',
-      '2026-12-31',
-      'alta',
-      'em_andamento',
-      25,
-      JSON.stringify(['Orçamento base zero para despesas administrativas'])
+    (
+      await dataAdapter.execute(insObjSql, [
+        companyId,
+        'Aumentar Geração de EBITDA e Caixa Operacional',
+        'Sustentar EBITDA acima de 16% sobre a receita líquida mantendo despesas fixas controladas.',
+        'financeira',
+        'Financeiro',
+        'Fortalecer capital de giro para financiar expansão sem endividamento caro.',
+        'Fernanda Lima',
+        '2026-01-01',
+        '2026-12-31',
+        'alta',
+        'em_andamento',
+        25,
+        JSON.stringify(['Orçamento base zero para despesas administrativas']),
+      ])
     ).lastInsertRowid
   );
   const objCli1 = Number(
-    insObj.run(
-      companyId,
-      'Aumentar Ticket Médio e Retenção da Carteira B2B',
-      'Implantar vendas consultivas com mix de maior margem e régua de recompra.',
-      'clientes',
-      'Comercial',
-      'Base de clientes ativa possui potencial de cross-sell inexplorado.',
-      'Ricardo Nogueira',
-      '2026-02-01',
-      '2026-12-31',
-      'alta',
-      'em_andamento',
-      20,
-      JSON.stringify(['Programa de acompanhamento trimestral de contas-chave'])
+    (
+      await dataAdapter.execute(insObjSql, [
+        companyId,
+        'Aumentar Ticket Médio e Retenção da Carteira B2B',
+        'Implantar vendas consultivas com mix de maior margem e régua de recompra.',
+        'clientes',
+        'Comercial',
+        'Base de clientes ativa possui potencial de cross-sell inexplorado.',
+        'Ricardo Nogueira',
+        '2026-02-01',
+        '2026-12-31',
+        'alta',
+        'em_andamento',
+        20,
+        JSON.stringify(['Programa de acompanhamento trimestral de contas-chave']),
+      ])
     ).lastInsertRowid
   );
   const objProc1 = Number(
-    insObj.run(
-      companyId,
-      'Otimizar Cobertura e Reduzir Estoque Parado',
-      'Manter cobertura de estoque entre 30 e 45 dias reduzindo capital empatado em itens sem giro.',
-      'processos',
-      'Operações / Estoque',
-      'Estoque parado acima de R$ 95 mil reduz liquidez e aumenta perdas.',
-      'Juliana Prado',
-      '2026-01-15',
-      '2026-10-30',
-      'alta',
-      'em_risco',
-      15,
-      JSON.stringify(['Implantar reposição automática por ponto de pedido'])
+    (
+      await dataAdapter.execute(insObjSql, [
+        companyId,
+        'Otimizar Cobertura e Reduzir Estoque Parado',
+        'Manter cobertura de estoque entre 30 e 45 dias reduzindo capital empatado em itens sem giro.',
+        'processos',
+        'Operações / Estoque',
+        'Estoque parado acima de R$ 95 mil reduz liquidez e aumenta perdas.',
+        'Juliana Prado',
+        '2026-01-15',
+        '2026-10-30',
+        'alta',
+        'em_risco',
+        15,
+        JSON.stringify(['Implantar reposição automática por ponto de pedido']),
+      ])
     ).lastInsertRowid
   );
   const objApr1 = Number(
-    insObj.run(
-      companyId,
-      'Capacitar Lideranças em Gestão por Indicadores',
-      'Treinar gestores comerciais e operacionais na leitura mensal do DRE e metas BSC.',
-      'aprendizado',
-      'Recursos Humanos',
-      'Decisões ainda centralizadas nos sócios por falta de rituais gerenciais.',
-      'Carlos Eduardo',
-      '2026-03-01',
-      '2026-11-30',
-      'media',
-      'em_andamento',
-      10,
-      JSON.stringify(['Rituais mensais de revisão de metas por área'])
+    (
+      await dataAdapter.execute(insObjSql, [
+        companyId,
+        'Capacitar Lideranças em Gestão por Indicadores',
+        'Treinar gestores comerciais e operacionais na leitura mensal do DRE e metas BSC.',
+        'aprendizado',
+        'Recursos Humanos',
+        'Decisões ainda centralizadas nos sócios por falta de rituais gerenciais.',
+        'Carlos Eduardo',
+        '2026-03-01',
+        '2026-11-30',
+        'media',
+        'em_andamento',
+        10,
+        JSON.stringify(['Rituais mensais de revisão de metas por área']),
+      ])
     ).lastInsertRowid
   );
 
   // Cause-and-Effect Relations
-  const insRel = db.prepare(`
+  const insRelSql = `
     INSERT INTO objective_relations (company_id, source_objective_id, target_objective_id, description)
     VALUES (?, ?, ?, ?)
-  `);
-  insRel.run(companyId, objApr1, objProc1, 'Gestores capacitados operam melhor a reposição de estoque');
-  insRel.run(companyId, objProc1, objCli1, 'Menor ruptura eleva a satisfação e o ticket médio');
-  insRel.run(companyId, objCli1, objFin1, 'Mix comercial rentável amplia a margem de contribuição');
-  insRel.run(companyId, objFin1, objFin2, 'Maior margem de contribuição gera EBITDA sustentável');
+  `;
+  await dataAdapter.execute(insRelSql, [companyId, objApr1, objProc1, 'Gestores capacitados operam melhor a reposição de estoque']);
+  await dataAdapter.execute(insRelSql, [companyId, objProc1, objCli1, 'Menor ruptura eleva a satisfação e o ticket médio']);
+  await dataAdapter.execute(insRelSql, [companyId, objCli1, objFin1, 'Mix comercial rentável amplia a margem de contribuição']);
+  await dataAdapter.execute(insRelSql, [companyId, objFin1, objFin2, 'Maior margem de contribuição gera EBITDA sustentável']);
 
   // Seed selected indicators from predefined library
   const selectedCodes = [
@@ -346,21 +362,22 @@ function seedVerticeDemo(ownerId: number): void {
     ESTOQUE_PARADO: { target: 45000, obj: objProc1 },
   };
 
-  const insInd = db.prepare(`
+  const insIndSql = `
     INSERT INTO indicators (
       company_id, code, name, description, category, department, perspective,
       objective_id, unit, custom_unit, type, formula, aggregation, frequency,
       source, owner_name, reference_value, target_value, target_range_min,
       target_range_max, direction, decimals, notes, status, sort_order
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, 'mensal', ?, ?, NULL, ?, ?, ?, ?, ?, '', 'ativo', ?)
-  `);
+  `;
 
   const indIdByCode: Record<string, number> = {};
-  selectedCodes.forEach((code, idx) => {
+  for (let idx = 0; idx < selectedCodes.length; idx++) {
+    const code = selectedCodes[idx];
     const spec = PREDEFINED_INDICATORS.find((p) => p.code === code);
-    if (!spec) return;
+    if (!spec) continue;
     const t = targetsByCode[code];
-    const r = insInd.run(
+    const r = await dataAdapter.execute(insIndSql, [
       companyId,
       spec.code,
       spec.name,
@@ -380,16 +397,16 @@ function seedVerticeDemo(ownerId: number): void {
       t?.max ?? null,
       spec.direction,
       spec.decimals,
-      idx + 1
-    );
+      idx + 1,
+    ]);
     indIdByCode[code] = Number(r.lastInsertRowid);
-  });
+  }
 
   // Populate 2025 (12 months) and 2026 (Jan..Nov, leaving Dec pending for realistic workflow!)
-  const insEntry = db.prepare(`
+  const insEntrySql = `
     INSERT INTO monthly_entries (company_id, indicator_id, year, month, value, source, notes, is_calculated)
     VALUES (?, ?, ?, ?, ?, 'ERP Contábil / Financeiro', '', 0)
-  `);
+  `;
 
   const base2025Fat = [
     310000, 322000, 338000, 331000, 349000, 355000,
@@ -400,8 +417,9 @@ function seedVerticeDemo(ownerId: number): void {
     398000, 412000, 421000, 429000, 438000,
   ];
 
-  const writeYearData = (year: number, fats: number[]) => {
-    fats.forEach((fat, i) => {
+  const writeYearData = async (year: number, fats: number[]) => {
+    for (let i = 0; i < fats.length; i++) {
+      const fat = fats[i];
       const m = i + 1;
       const ded = Math.round(fat * 0.108 * 100) / 100;
       const recLiq = fat - ded;
@@ -434,15 +452,15 @@ function seedVerticeDemo(ownerId: number): void {
       ];
       for (const [code, val] of pairs) {
         if (indIdByCode[code]) {
-          insEntry.run(companyId, indIdByCode[code], year, m, val);
+          await dataAdapter.execute(insEntrySql, [companyId, indIdByCode[code], year, m, val]);
         }
       }
-    });
+    }
   };
 
-  writeYearData(2025, base2025Fat);
-  writeYearData(2026, base2026Fat);
-  recalculateCompanyFormulas(companyId, [2025, 2026]);
+  await writeYearData(2025, base2025Fat);
+  await writeYearData(2026, base2026Fat);
+  await recalculateCompanyFormulas(companyId, [2025, 2026]);
 
   // Custom Dashboards
   const execWidgets = [
@@ -554,64 +572,69 @@ function seedVerticeDemo(ownerId: number): void {
     },
   ];
 
-  db.prepare(
-    `INSERT INTO dashboards (company_id, name, department, description, widgets_json, is_default) VALUES (?, ?, ?, ?, ?, 1)`
-  ).run(
-    companyId,
-    'Dashboard Executivo & Controladoria',
-    'Diretoria',
-    'Visão gerencial completa de receita, margens, EBITDA e estoque.',
-    JSON.stringify(execWidgets)
+  await dataAdapter.execute(
+    `INSERT INTO dashboards (company_id, name, department, description, widgets_json, is_default) VALUES (?, ?, ?, ?, ?, 1)`,
+    [
+      companyId,
+      'Dashboard Executivo & Controladoria',
+      'Diretoria',
+      'Visão gerencial completa de receita, margens, EBITDA e estoque.',
+      JSON.stringify(execWidgets),
+    ]
   );
 
   // Diagnostics
-  const insDiag = db.prepare(`
+  const insDiagSql = `
     INSERT INTO diagnostics (
       company_id, title, description, kind, area, perspective, cause,
       impact, gravity, urgency, priority, evidences, notes, identified_date, status, mind_map_node_id
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  `;
   const diag1 = Number(
-    insDiag.run(
-      companyId,
-      'Baixa margem de contribuição na linha de atacado',
-      'Descontos concedidos sem política formal reduzem a margem de contribuição abaixo da meta de 35%.',
-      'problema',
-      'Financeiro / Comercial',
-      'financeira',
-      'Precificação desatualizada e ausência de alçadas de desconto no ERP.',
-      5,
-      5,
-      4,
-      'critica',
-      'DRE gerencial Q1–Q3 e relatório de descontos por vendedor.',
-      'Prioridade máxima para revisão na próxima reunião de diretoria.',
-      '2026-09-12',
-      'em_tratamento',
-      'node-prob-margem'
+    (
+      await dataAdapter.execute(insDiagSql, [
+        companyId,
+        'Baixa margem de contribuição na linha de atacado',
+        'Descontos concedidos sem política formal reduzem a margem de contribuição abaixo da meta de 35%.',
+        'problema',
+        'Financeiro / Comercial',
+        'financeira',
+        'Precificação desatualizada e ausência de alçadas de desconto no ERP.',
+        5,
+        5,
+        4,
+        'critica',
+        'DRE gerencial Q1–Q3 e relatório de descontos por vendedor.',
+        'Prioridade máxima para revisão na próxima reunião de diretoria.',
+        '2026-09-12',
+        'em_tratamento',
+        'node-prob-margem',
+      ])
     ).lastInsertRowid
   );
   const diag2 = Number(
-    insDiag.run(
-      companyId,
-      'Capital imobilizado em estoque sem giro (>90 dias)',
-      'Itens da curva C acumulam mais de R$ 53 mil parados no depósito central.',
-      'atencao',
-      'Operações / Estoque',
-      'processos',
-      'Compras feitas sem análise de cobertura e histórico de giro.',
-      4,
-      4,
-      4,
-      'alta',
-      'Relatório de aging de estoque do ERP (out/2026).',
-      'Planejar campanha de liquidação controlada para recuperar caixa.',
-      '2026-10-03',
-      'em_analise',
-      'node-prob-estoque'
+    (
+      await dataAdapter.execute(insDiagSql, [
+        companyId,
+        'Capital imobilizado em estoque sem giro (>90 dias)',
+        'Itens da curva C acumulam mais de R$ 53 mil parados no depósito central.',
+        'atencao',
+        'Operações / Estoque',
+        'processos',
+        'Compras feitas sem análise de cobertura e histórico de giro.',
+        4,
+        4,
+        4,
+        'alta',
+        'Relatório de aging de estoque do ERP (out/2026).',
+        'Planejar campanha de liquidação controlada para recuperar caixa.',
+        '2026-10-03',
+        'em_analise',
+        'node-prob-estoque',
+      ])
     ).lastInsertRowid
   );
-  insDiag.run(
+  await dataAdapter.execute(insDiagSql, [
     companyId,
     'Expansão do canal B2B recorrente com maior ticket médio',
     'Contratos mensais recorrentes apresentam margem 6 p.p. superior às vendas avulsas.',
@@ -627,8 +650,8 @@ function seedVerticeDemo(ownerId: number): void {
     'Estruturar oferta de abastecimento programado com SLA garantido.',
     '2026-10-18',
     'aberto',
-    'node-opor-b2b'
-  );
+    'node-opor-b2b',
+  ]);
 
   // Rich Mind Map linked to diagnostics and objectives
   const richNodes = [
@@ -769,91 +792,98 @@ function seedVerticeDemo(ownerId: number): void {
     { id: 'e8', source: 'persp-proc', target: 'node-prob-estoque' },
     { id: 'e9', source: 'persp-apr', target: 'node-sol-rituais' },
   ];
-  db.prepare(
-    `UPDATE mind_maps SET nodes_json = ?, edges_json = ?, updated_at = datetime('now') WHERE company_id = ?`
-  ).run(JSON.stringify(richNodes), JSON.stringify(richEdges), companyId);
+  await dataAdapter.execute(
+    `UPDATE mind_maps SET nodes_json = ?, edges_json = ?, updated_at = datetime('now') WHERE company_id = ?`,
+    [JSON.stringify(richNodes), JSON.stringify(richEdges), companyId]
+  );
 
   // Goals with history
-  const insGoal = db.prepare(`
+  const insGoalSql = `
     INSERT INTO goals (
       company_id, name, objective_id, indicator_id, initial_value, current_value,
       target_value, range_min, range_max, tolerance_percent, start_date, due_date,
       monthly_targets_json, owner_name, priority, direction, status, notes
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  `;
   const g1 = Number(
-    insGoal.run(
-      companyId,
-      'Atingir Margem de Contribuição de 35%',
-      objFin1,
-      indIdByCode['MARGEM_CONTRIB_PCT'],
-      31.3,
-      36.3,
-      35.0,
-      null,
-      null,
-      8,
-      '2026-01-01',
-      '2026-12-31',
-      JSON.stringify({
-        '2026-01': 32.0,
-        '2026-03': 33.0,
-        '2026-06': 34.0,
-        '2026-09': 34.5,
-        '2026-12': 35.0,
-      }),
-      'Carlos Eduardo',
-      'critica',
-      'higher_better',
-      'atingida',
-      'Meta superada no último trimestre após revisão de descontos.'
+    (
+      await dataAdapter.execute(insGoalSql, [
+        companyId,
+        'Atingir Margem de Contribuição de 35%',
+        objFin1,
+        indIdByCode['MARGEM_CONTRIB_PCT'],
+        31.3,
+        36.3,
+        35.0,
+        null,
+        null,
+        8,
+        '2026-01-01',
+        '2026-12-31',
+        JSON.stringify({
+          '2026-01': 32.0,
+          '2026-03': 33.0,
+          '2026-06': 34.0,
+          '2026-09': 34.5,
+          '2026-12': 35.0,
+        }),
+        'Carlos Eduardo',
+        'critica',
+        'higher_better',
+        'atingida',
+        'Meta superada no último trimestre após revisão de descontos.',
+      ])
     ).lastInsertRowid
   );
   const g2 = Number(
-    insGoal.run(
-      companyId,
-      'Reduzir CMV Percentual para 50,5%',
-      objFin1,
-      indIdByCode['CMV_PCT'],
-      55.5,
-      51.6,
-      50.5,
-      null,
-      null,
-      5,
-      '2026-01-01',
-      '2026-12-31',
-      JSON.stringify({ '2026-06': 53.0, '2026-12': 50.5 }),
-      'Fernanda Lima',
-      'alta',
-      'lower_better',
-      'no_prazo',
-      'Negociação com 3 fornecedores ainda em andamento.'
+    (
+      await dataAdapter.execute(insGoalSql, [
+        companyId,
+        'Reduzir CMV Percentual para 50,5%',
+        objFin1,
+        indIdByCode['CMV_PCT'],
+        55.5,
+        51.6,
+        50.5,
+        null,
+        null,
+        5,
+        '2026-01-01',
+        '2026-12-31',
+        JSON.stringify({ '2026-06': 53.0, '2026-12': 50.5 }),
+        'Fernanda Lima',
+        'alta',
+        'lower_better',
+        'no_prazo',
+        'Negociação com 3 fornecedores ainda em andamento.',
+      ])
     ).lastInsertRowid
   );
   const g3 = Number(
-    insGoal.run(
-      companyId,
-      'Manter Cobertura de Estoque entre 30 e 45 dias',
-      objProc1,
-      indIdByCode['COBERTURA_ESTOQUE'],
-      52.0,
-      36.9,
-      38.0,
-      30.0,
-      45.0,
-      10,
-      '2026-01-15',
-      '2026-11-30',
-      JSON.stringify({ '2026-06': 42, '2026-11': 38 }),
-      'Juliana Prado',
-      'alta',
-      'target_range',
-      'atingida',
-      'Dentro da faixa ideal operacional.'
+    (
+      await dataAdapter.execute(insGoalSql, [
+        companyId,
+        'Manter Cobertura de Estoque entre 30 e 45 dias',
+        objProc1,
+        indIdByCode['COBERTURA_ESTOQUE'],
+        52.0,
+        36.9,
+        38.0,
+        30.0,
+        45.0,
+        10,
+        '2026-01-15',
+        '2026-11-30',
+        JSON.stringify({ '2026-06': 42, '2026-11': 38 }),
+        'Juliana Prado',
+        'alta',
+        'target_range',
+        'atingida',
+        'Dentro da faixa ideal operacional.',
+      ])
     ).lastInsertRowid
   );
-  insGoal.run(
+  await dataAdapter.execute(insGoalSql, [
     companyId,
     'Reduzir Estoque Parado para abaixo de R$ 45.000,00',
     objProc1,
@@ -871,23 +901,32 @@ function seedVerticeDemo(ownerId: number): void {
     'alta',
     'lower_better',
     'em_atraso',
-    'Aguardando campanha de saldão de fim de ano.'
+    'Aguardando campanha de saldão de fim de ano.',
+  ]);
+
+  await dataAdapter.execute(
+    `INSERT INTO goal_history (goal_id, company_id, previous_target, new_target, previous_current, new_current, reason)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      g1,
+      companyId,
+      34.0,
+      35.0,
+      32.1,
+      36.3,
+      'Revisão de meta semestral após ganho de eficiência na precificação.',
+    ]
   );
 
-  db.prepare(`
-    INSERT INTO goal_history (goal_id, company_id, previous_target, new_target, previous_current, new_current, reason)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(g1, companyId, 34.0, 35.0, 32.1, 36.3, 'Revisão de meta semestral após ganho de eficiência na precificação.');
-
   // Action Plans (5W2H) across Kanban statuses
-  const insAction = db.prepare(`
+  const insActionSql = `
     INSERT INTO action_plans (
       company_id, title, what, why, where_text, when_date, who, how, how_much,
       objective_id, indicator_id, goal_id, diagnostic_id, priority, start_date, due_date,
       completion_percent, checklist_json, notes, status
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  insAction.run(
+  `;
+  await dataAdapter.execute(insActionSql, [
     companyId,
     'Implantar alçadas de desconto e nova tabela de preços',
     'Configurar travas de margem mínima por categoria no ERP e publicar tabela revisada.',
@@ -912,9 +951,9 @@ function seedVerticeDemo(ownerId: number): void {
       { id: 'c4', text: 'Treinar supervisores comerciais', done: false },
     ]),
     'Aderência inicial de 88% nos pedidos de novembro.',
-    'in_progress'
-  );
-  insAction.run(
+    'in_progress',
+  ]);
+  await dataAdapter.execute(insActionSql, [
     companyId,
     'Renegociar contratos com os 10 principais fornecedores',
     'Rever tabelas de compra e prazos médios de pagamento.',
@@ -938,9 +977,9 @@ function seedVerticeDemo(ownerId: number): void {
       { id: 'c3', text: 'Fechar aditivos contratuais', done: false },
     ]),
     '4 fornecedores já sinalizaram redução média de 3,2%.',
-    'waiting'
-  );
-  insAction.run(
+    'waiting',
+  ]);
+  await dataAdapter.execute(insActionSql, [
     companyId,
     'Campanha de liquidação do estoque parado (>90 dias)',
     'Criar combos promocionais para girar itens parados da curva C.',
@@ -964,9 +1003,9 @@ function seedVerticeDemo(ownerId: number): void {
       { id: 'c3', text: 'Disparar campanha para carteira ativa', done: false },
     ]),
     'Iniciar primeira semana de dezembro.',
-    'todo'
-  );
-  insAction.run(
+    'todo',
+  ]);
+  await dataAdapter.execute(insActionSql, [
     companyId,
     'Estruturar pacote comercial de abastecimento B2B recorrente',
     'Desenhar proposta de contrato mensal com entrega programada.',
@@ -989,9 +1028,9 @@ function seedVerticeDemo(ownerId: number): void {
       { id: 'c2', text: 'Definir SLA logístico', done: false },
     ]),
     '',
-    'backlog'
-  );
-  insAction.run(
+    'backlog',
+  ]);
+  await dataAdapter.execute(insActionSql, [
     companyId,
     'Implantar fechamento gerencial do DRE até o 5º dia útil',
     'Padronizar conciliação bancária e plano de contas gerencial no ERP.',
@@ -1014,18 +1053,18 @@ function seedVerticeDemo(ownerId: number): void {
       { id: 'c2', text: 'Automatizar conciliação bancária', done: true },
     ]),
     'Entregue dentro do prazo. Fechamento de novembro concluído no 4º dia útil.',
-    'done'
-  );
+    'done',
+  ]);
 
   // Consulting Meetings
-  const insMeet = db.prepare(`
+  const insMeetSql = `
     INSERT INTO meetings (
       company_id, meeting_date, title, participants, agenda, results_analyzed,
       positives, problems_identified, decisions, pending_items, recommendations,
       next_steps, next_meeting_date
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  insMeet.run(
+  `;
+  await dataAdapter.execute(insMeetSql, [
     companyId,
     '2026-11-12',
     'Comitê Mensal de Controladoria e BSC — Outubro/2026',
@@ -1038,9 +1077,9 @@ function seedVerticeDemo(ownerId: number): void {
     'Finalizar renegociação com 3 fornecedores estratégicos da curva A.',
     'Manter disciplina na política comercial e acompanhar semanalmente o giro de estoque.',
     'Publicar campanha de liquidação até 01/12 e revisar projeção orçamentária 2027.',
-    '2026-12-10'
-  );
-  insMeet.run(
+    '2026-12-10',
+  ]);
+  await dataAdapter.execute(insMeetSql, [
     companyId,
     '2026-10-10',
     'Revisão Trimestral de Estratégia e Precificação',
@@ -1053,140 +1092,140 @@ function seedVerticeDemo(ownerId: number): void {
     'Validar relatório de aging de estoque por família.',
     'Alinhar bonificação comercial à margem de contribuição e não apenas ao volume bruto.',
     'Apresentar proposta de alçadas na reunião de novembro.',
-    '2026-11-12'
-  );
+    '2026-11-12',
+  ]);
 
   // Second Mind Map for multi-map workflow demo
-  db.prepare(`
-    INSERT INTO mind_maps (
+  await dataAdapter.execute(
+    `INSERT INTO mind_maps (
       company_id, name, description, purpose, layout_mode, layout_type, nodes_json, edges_json, created_at
-    ) VALUES (?, ?, ?, ?, 'auto', 'right', ?, ?, datetime('now'))
-  `).run(
-    companyId,
-    'Brainstorming — Expansão Comercial 2027',
-    'Mapa livre para exploração de novos canais, precificação e metas comerciais.',
-    'Crescimento de receita B2B',
-    JSON.stringify([
-      {
-        id: 'exp-root',
-        label: 'Expansão Comercial 2027',
-        description: 'Frentes prioritárias para elevar faturamento e margem em 2027.',
-        category: 'root',
-        classification: 'objetivo_estrategico',
-        color: '#0F172A',
-        icon: 'compass',
-        emoji: '🚀',
-        x: 100,
-        y: 260,
-        parentId: null,
-      },
-      {
-        id: 'exp-1',
-        label: 'Canal B2B Recorrente',
-        description: 'Contratos trimestrais com entrega programada para indústrias.',
-        category: 'oportunidade',
-        classification: 'oportunidade',
-        perspective: 'clientes',
-        color: '#06B6D4',
-        icon: 'trending-up',
-        x: 420,
-        y: 140,
-        parentId: 'exp-root',
-      },
-      {
-        id: 'exp-2',
-        label: 'Política de Alçadas e Mix',
-        description: 'Trava de descontos e incentivo a itens de maior margem.',
-        category: 'solucao',
-        classification: 'iniciativa',
-        perspective: 'financeira',
-        color: '#6366F1',
-        icon: 'dollar-sign',
-        x: 420,
-        y: 360,
-        parentId: 'exp-root',
-      },
-    ]),
-    JSON.stringify([
-      { id: 'ee1', source: 'exp-root', target: 'exp-1', edgeStyle: 'bezier' },
-      { id: 'ee2', source: 'exp-root', target: 'exp-2', edgeStyle: 'bezier' },
-    ])
+    ) VALUES (?, ?, ?, ?, 'auto', 'right', ?, ?, datetime('now'))`,
+    [
+      companyId,
+      'Brainstorming — Expansão Comercial 2027',
+      'Mapa livre para exploração de novos canais, precificação e metas comerciais.',
+      'Crescimento de receita B2B',
+      JSON.stringify([
+        {
+          id: 'exp-root',
+          label: 'Expansão Comercial 2027',
+          description: 'Frentes prioritárias para elevar faturamento e margem em 2027.',
+          category: 'root',
+          classification: 'objetivo_estrategico',
+          color: '#0F172A',
+          icon: 'compass',
+          emoji: '🚀',
+          x: 100,
+          y: 260,
+          parentId: null,
+        },
+        {
+          id: 'exp-1',
+          label: 'Canal B2B Recorrente',
+          description: 'Contratos trimestrais com entrega programada para indústrias.',
+          category: 'oportunidade',
+          classification: 'oportunidade',
+          perspective: 'clientes',
+          color: '#06B6D4',
+          icon: 'trending-up',
+          x: 420,
+          y: 140,
+          parentId: 'exp-root',
+        },
+        {
+          id: 'exp-2',
+          label: 'Política de Alçadas e Mix',
+          description: 'Trava de descontos e incentivo a itens de maior margem.',
+          category: 'solucao',
+          classification: 'iniciativa',
+          perspective: 'financeira',
+          color: '#6366F1',
+          icon: 'dollar-sign',
+          x: 420,
+          y: 360,
+          parentId: 'exp-root',
+        },
+      ]),
+      JSON.stringify([
+        { id: 'ee1', source: 'exp-root', target: 'exp-1', edgeStyle: 'bezier' },
+        { id: 'ee2', source: 'exp-root', target: 'exp-2', edgeStyle: 'bezier' },
+      ]),
+    ]
   );
 
   // Seed a realistic saved Scenario in simulation_scenarios (strictly separated from monthly_entries!)
-  db.prepare(`
-    INSERT INTO simulation_scenarios (
+  await dataAdapter.execute(
+    `INSERT INTO simulation_scenarios (
       company_id, name, model_type, description, objective, base_period_mode,
       base_year, base_month, variables_json, behavior_rules_json, dre_config_json,
       projection_config_json, notes, status
-    ) VALUES (?, ?, ?, ?, ?, 'month', 2026, 11, ?, ?, ?, ?, ?, 'ativo')
-  `).run(
-    companyId,
-    'Otimização de Margem & Expansão B2B 2026',
-    'melhoria_rentabilidade',
-    'Simula crescimento comercial de 8% no faturamento com redução de 3% no CMV via renegociação de fornecedores, mantendo despesas fixas controladas.',
-    'Elevar EBITDA mensal acima de R$ 95 mil e sustentar Margem de Contribuição > 37%.',
-    JSON.stringify([
-      {
-        id: 'sim-v1',
-        indicatorId: indIdByCode['FAT_BRUTO'],
-        indicatorCode: 'FAT_BRUTO',
-        adjustmentType: 'pct_increase',
-        value: 8,
-        active: true,
-        note: 'Expansão da carteira de contratos B2B recorrentes',
-        projectionBehavior: 'progressive_ramp',
-      },
-      {
-        id: 'sim-v2',
-        indicatorId: indIdByCode['CMV'],
-        indicatorCode: 'CMV',
-        adjustmentType: 'pct_decrease',
-        value: 3,
-        active: true,
-        note: 'Renegociação de tabela com os 10 principais fornecedores',
-        projectionBehavior: 'constant',
-      },
-    ]),
-    JSON.stringify([
-      { indicatorCode: 'DESPESAS_FIXAS', behavior: 'fixed' },
-      { indicatorCode: 'DEDUCOES_VENDAS', behavior: 'prop_revenue', factor: 1 },
-      { indicatorCode: 'DESPESAS_VARIAVEIS', behavior: 'prop_revenue', factor: 1 },
-    ]),
-    JSON.stringify([
-      { id: 'dre-1', indicatorCode: 'FAT_BRUTO', label: 'Faturamento Bruto', kind: 'revenue', sign: 1, isBold: true },
-      { id: 'dre-2', indicatorCode: 'DEDUCOES_VENDAS', label: '(-) Deduções e Impostos s/ Vendas', kind: 'deduction', sign: -1 },
-      { id: 'dre-3', indicatorCode: 'RECEITA_LIQUIDA', label: '(=) Receita Líquida', kind: 'subtotal', sign: 1, isBold: true },
-      { id: 'dre-4', indicatorCode: 'CMV', label: '(-) Custo das Mercadorias Vendidas (CMV)', kind: 'cost', sign: -1 },
-      { id: 'dre-5', indicatorCode: 'LUCRO_BRUTO', label: '(=) Lucro Bruto', kind: 'subtotal', sign: 1, isBold: true },
-      { id: 'dre-6', indicatorCode: 'DESPESAS_VARIAVEIS', label: '(-) Despesas Variáveis Comerciais', kind: 'expense', sign: -1 },
-      { id: 'dre-7', indicatorCode: 'MARGEM_CONTRIB', label: '(=) Margem de Contribuição', kind: 'subtotal', sign: 1, isBold: true },
-      { id: 'dre-8', indicatorCode: 'DESPESAS_FIXAS', label: '(-) Despesas Fixas Operacionais', kind: 'expense', sign: -1 },
-      { id: 'dre-9', indicatorCode: 'EBITDA', label: '(=) Resultado Operacional / EBITDA', kind: 'subtotal', sign: 1, isBold: true },
-    ]),
-    JSON.stringify({
-      horizonMonths: 12,
-      startYear: 2026,
-      startMonth: 12,
-      defaultBehavior: 'constant',
-    }),
-    'Premissa base: despesas fixas permanecem estáveis com a capacidade operacional atual; deduções e despesas variáveis acompanham o faturamento.',
+    ) VALUES (?, ?, ?, ?, ?, 'month', 2026, 11, ?, ?, ?, ?, ?, 'ativo')`,
+    [
+      companyId,
+      'Otimização de Margem & Expansão B2B 2026',
+      'melhoria_rentabilidade',
+      'Simula crescimento comercial de 8% no faturamento com redução de 3% no CMV via renegociação de fornecedores, mantendo despesas fixas controladas.',
+      'Elevar EBITDA mensal acima de R$ 95 mil e sustentar Margem de Contribuição > 37%.',
+      JSON.stringify([
+        {
+          id: 'sim-v1',
+          indicatorId: indIdByCode['FAT_BRUTO'],
+          indicatorCode: 'FAT_BRUTO',
+          adjustmentType: 'pct_increase',
+          value: 8,
+          active: true,
+          note: 'Expansão da carteira de contratos B2B recorrentes',
+          projectionBehavior: 'progressive_ramp',
+        },
+        {
+          id: 'sim-v2',
+          indicatorId: indIdByCode['CMV'],
+          indicatorCode: 'CMV',
+          adjustmentType: 'pct_decrease',
+          value: 3,
+          active: true,
+          note: 'Renegociação de tabela com os 10 principais fornecedores',
+          projectionBehavior: 'constant',
+        },
+      ]),
+      JSON.stringify([
+        { indicatorCode: 'DESPESAS_FIXAS', behavior: 'fixed' },
+        { indicatorCode: 'DEDUCOES_VENDAS', behavior: 'prop_revenue', factor: 1 },
+        { indicatorCode: 'DESPESAS_VARIAVEIS', behavior: 'prop_revenue', factor: 1 },
+      ]),
+      JSON.stringify([
+        { id: 'dre-1', indicatorCode: 'FAT_BRUTO', label: 'Faturamento Bruto', kind: 'revenue', sign: 1, isBold: true },
+        { id: 'dre-2', indicatorCode: 'DEDUCOES_VENDAS', label: '(-) Deduções e Impostos s/ Vendas', kind: 'deduction', sign: -1 },
+        { id: 'dre-3', indicatorCode: 'RECEITA_LIQUIDA', label: '(=) Receita Líquida', kind: 'subtotal', sign: 1, isBold: true },
+        { id: 'dre-4', indicatorCode: 'CMV', label: '(-) Custo das Mercadorias Vendidas (CMV)', kind: 'cost', sign: -1 },
+        { id: 'dre-5', indicatorCode: 'LUCRO_BRUTO', label: '(=) Lucro Bruto', kind: 'subtotal', sign: 1, isBold: true },
+        { id: 'dre-6', indicatorCode: 'DESPESAS_VARIAVEIS', label: '(-) Despesas Variáveis Comerciais', kind: 'expense', sign: -1 },
+        { id: 'dre-7', indicatorCode: 'MARGEM_CONTRIB', label: '(=) Margem de Contribuição', kind: 'subtotal', sign: 1, isBold: true },
+        { id: 'dre-8', indicatorCode: 'DESPESAS_FIXAS', label: '(-) Despesas Fixas Operacionais', kind: 'expense', sign: -1 },
+        { id: 'dre-9', indicatorCode: 'EBITDA', label: '(=) Resultado Operacional / EBITDA', kind: 'subtotal', sign: 1, isBold: true },
+      ]),
+      JSON.stringify({
+        horizonMonths: 12,
+        startYear: 2026,
+        startMonth: 12,
+        defaultBehavior: 'constant',
+      }),
+      'Premissa base: despesas fixas permanecem estáveis com a capacidade operacional atual; deduções e despesas variáveis acompanham o faturamento.',
+    ]
   );
 
-  logAudit(ownerId, companyId, 'SEED', 'company', 'Ambiente demonstrativo Vértice Distribuição [Demo] inicializado.');
+  await logAudit(ownerId, companyId, 'SEED', 'company', 'Ambiente demonstrativo Vértice Distribuição [Demo] inicializado.');
 }
 
-function seedApiceDemo(ownerId: number): void {
-  const res = db
-    .prepare(`
-      INSERT INTO companies (
-        owner_id, legal_name, trade_name, cnpj, logo_url, segment, tax_regime,
-        contact_name, phone, email, city, state, consulting_start_date,
-        consulting_types_json, monitoring_frequency, description, notes,
-        status, is_demo, mission, vision, values_text
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-    `)
-    .run(
+async function seedApiceDemo(ownerId: number): Promise<void> {
+  const res = await dataAdapter.execute(
+    `INSERT INTO companies (
+      owner_id, legal_name, trade_name, cnpj, logo_url, segment, tax_regime,
+      contact_name, phone, email, city, state, consulting_start_date,
+      consulting_types_json, monitoring_frequency, description, notes,
+      status, is_demo, mission, vision, values_text
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+    [
       ownerId,
       'Ápice Engenharia e Serviços Industriais S/A',
       'Ápice Serviços [Demo]',
@@ -1207,18 +1246,19 @@ function seedApiceDemo(ownerId: number): void {
       'atencao',
       'Entregar projetos de manutenção e engenharia industrial com máxima confiabilidade técnica.',
       'Dobrar a base de contratos recorrentes até 2027 com margem líquida superior a 18%.',
-      'Segurança, rigor técnico, pontualidade e sustentabilidade financeira.'
-    );
+      'Segurança, rigor técnico, pontualidade e sustentabilidade financeira.',
+    ]
+  );
   const companyId = Number(res.lastInsertRowid);
-  bootstrapCompanyDefaults(companyId);
+  await bootstrapCompanyDefaults(companyId);
 
-  const insInd = db.prepare(`
+  const insIndSql = `
     INSERT INTO indicators (
       company_id, code, name, description, category, department, perspective,
       unit, type, formula, aggregation, frequency, source, owner_name,
       target_value, direction, decimals, status, sort_order
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'mensal', ?, 'Mariana Vasconcelos', ?, ?, ?, 'ativo', ?)
-  `);
+  `;
 
   const codes = [
     'FAT_BRUTO',
@@ -1241,10 +1281,11 @@ function seedApiceDemo(ownerId: number): void {
     RETENCAO_CLIENTES: 95,
   };
   const idMap: Record<string, number> = {};
-  codes.forEach((code, idx) => {
+  for (let idx = 0; idx < codes.length; idx++) {
+    const code = codes[idx];
     const spec = PREDEFINED_INDICATORS.find((p) => p.code === code);
-    if (!spec) return;
-    const r = insInd.run(
+    if (!spec) continue;
+    const r = await dataAdapter.execute(insIndSql, [
       companyId,
       spec.code,
       spec.name,
@@ -1260,18 +1301,19 @@ function seedApiceDemo(ownerId: number): void {
       targets[code] ?? null,
       spec.direction,
       spec.decimals,
-      idx + 1
-    );
+      idx + 1,
+    ]);
     idMap[code] = Number(r.lastInsertRowid);
-  });
+  }
 
   // 2026 Jan..Oct (leaving Nov & Dec pending so portfolio highlights pending entries!)
-  const insEntry = db.prepare(`
+  const insEntrySql = `
     INSERT INTO monthly_entries (company_id, indicator_id, year, month, value, source, notes, is_calculated)
     VALUES (?, ?, ?, ?, ?, 'ERP Serviços', '', 0)
-  `);
+  `;
   const fats2026 = [218000, 224000, 229000, 235000, 241000, 238000, 244000, 249000, 251000, 246000];
-  fats2026.forEach((fat, i) => {
+  for (let i = 0; i < fats2026.length; i++) {
+    const fat = fats2026[i];
     const m = i + 1;
     const ded = Math.round(fat * 0.135);
     const rec = fat - ded;
@@ -1290,137 +1332,144 @@ function seedApiceDemo(ownerId: number): void {
       ['RETENCAO_CLIENTES', Number((93.5 + (i % 3) * 0.4).toFixed(2))],
     ];
     for (const [code, val] of pairs) {
-      if (idMap[code]) insEntry.run(companyId, idMap[code], 2026, m, val);
+      if (idMap[code]) {
+        await dataAdapter.execute(insEntrySql, [companyId, idMap[code], 2026, m, val]);
+      }
     }
-  });
-  recalculateCompanyFormulas(companyId, [2026]);
+  }
+  await recalculateCompanyFormulas(companyId, [2026]);
 
   // Dashboard
-  db.prepare(
-    `INSERT INTO dashboards (company_id, name, department, description, widgets_json, is_default) VALUES (?, ?, ?, ?, ?, 1)`
-  ).run(
-    companyId,
-    'Painel Financeiro & Contratos',
-    'Diretoria',
-    'Acompanhamento de receita líquida, margem líquida, caixa e retenção.',
-    JSON.stringify([
-      {
-        id: 'ap-1',
-        type: 'kpi_card',
-        title: 'Receita Líquida',
-        color: '#6366F1',
-        colSpan: 4,
-        rowHeight: 'sm',
-        indicatorIds: [idMap['RECEITA_LIQUIDA']],
-        periodMode: 'selected_month',
-        showTarget: true,
-        order: 0,
-      },
-      {
-        id: 'ap-2',
-        type: 'kpi_card',
-        title: 'Margem Líquida',
-        color: '#10B981',
-        colSpan: 4,
-        rowHeight: 'sm',
-        indicatorIds: [idMap['MARGEM_LIQUIDA']],
-        periodMode: 'selected_month',
-        showTarget: true,
-        order: 1,
-      },
-      {
-        id: 'ap-3',
-        type: 'kpi_card',
-        title: 'Inadimplência',
-        color: '#EF4444',
-        colSpan: 4,
-        rowHeight: 'sm',
-        indicatorIds: [idMap['INADIMPLENCIA']],
-        periodMode: 'selected_month',
-        showTarget: true,
-        order: 2,
-      },
-      {
-        id: 'ap-4',
-        type: 'line_chart',
-        title: 'Evolução Faturamento vs Lucro Líquido',
-        color: '#06B6D4',
-        colSpan: 12,
-        rowHeight: 'md',
-        indicatorIds: [idMap['FAT_BRUTO'], idMap['LUCRO_LIQUIDO']],
-        periodMode: 'full_year',
-        order: 3,
-      },
-    ])
+  await dataAdapter.execute(
+    `INSERT INTO dashboards (company_id, name, department, description, widgets_json, is_default) VALUES (?, ?, ?, ?, ?, 1)`,
+    [
+      companyId,
+      'Painel Financeiro & Contratos',
+      'Diretoria',
+      'Acompanhamento de receita líquida, margem líquida, caixa e retenção.',
+      JSON.stringify([
+        {
+          id: 'ap-1',
+          type: 'kpi_card',
+          title: 'Receita Líquida',
+          color: '#6366F1',
+          colSpan: 4,
+          rowHeight: 'sm',
+          indicatorIds: [idMap['RECEITA_LIQUIDA']],
+          periodMode: 'selected_month',
+          showTarget: true,
+          order: 0,
+        },
+        {
+          id: 'ap-2',
+          type: 'kpi_card',
+          title: 'Margem Líquida',
+          color: '#10B981',
+          colSpan: 4,
+          rowHeight: 'sm',
+          indicatorIds: [idMap['MARGEM_LIQUIDA']],
+          periodMode: 'selected_month',
+          showTarget: true,
+          order: 1,
+        },
+        {
+          id: 'ap-3',
+          type: 'kpi_card',
+          title: 'Inadimplência',
+          color: '#EF4444',
+          colSpan: 4,
+          rowHeight: 'sm',
+          indicatorIds: [idMap['INADIMPLENCIA']],
+          periodMode: 'selected_month',
+          showTarget: true,
+          order: 2,
+        },
+        {
+          id: 'ap-4',
+          type: 'line_chart',
+          title: 'Evolução Faturamento vs Lucro Líquido',
+          color: '#06B6D4',
+          colSpan: 12,
+          rowHeight: 'md',
+          indicatorIds: [idMap['FAT_BRUTO'], idMap['LUCRO_LIQUIDO']],
+          periodMode: 'full_year',
+          order: 3,
+        },
+      ]),
+    ]
   );
 
   // One objective, goal, meeting & action plan
   const objId = Number(
-    db
-      .prepare(`
-        INSERT INTO strategic_objectives (
+    (
+      await dataAdapter.execute(
+        `INSERT INTO strategic_objectives (
           company_id, name, description, perspective, department, justification,
           owner_name, start_date, due_date, priority, status, weight, initiatives_json
-        ) VALUES (?, ?, ?, 'financeira', 'Financeiro', ?, 'Mariana Vasconcelos', '2026-01-01', '2026-12-31', 'critica', 'em_risco', 40, ?)
-      `)
-      .run(
-        companyId,
-        'Reduzir Inadimplência para abaixo de 2,5%',
-        'Implantar régua de cobrança preventiva e análise de crédito pré-contrato.',
-        'Inadimplência atual de 4,15% compromete previsibilidade do fluxo de caixa.',
-        JSON.stringify(['Régua automática de cobrança D-3, D+1 e D+7'])
-      ).lastInsertRowid
+        ) VALUES (?, ?, ?, 'financeira', 'Financeiro', ?, 'Mariana Vasconcelos', '2026-01-01', '2026-12-31', 'critica', 'em_risco', 40, ?)`,
+        [
+          companyId,
+          'Reduzir Inadimplência para abaixo de 2,5%',
+          'Implantar régua de cobrança preventiva e análise de crédito pré-contrato.',
+          'Inadimplência atual de 4,15% compromete previsibilidade do fluxo de caixa.',
+          JSON.stringify(['Régua automática de cobrança D-3, D+1 e D+7']),
+        ]
+      )
+    ).lastInsertRowid
   );
 
-  db.prepare(`
-    INSERT INTO goals (
+  await dataAdapter.execute(
+    `INSERT INTO goals (
       company_id, name, objective_id, indicator_id, initial_value, current_value,
       target_value, tolerance_percent, start_date, due_date, owner_name, priority, direction, status, notes
-    ) VALUES (?, ?, ?, ?, 4.8, 4.15, 2.5, 10, '2026-01-01', '2026-11-20', 'Mariana Vasconcelos', 'critica', 'lower_better', 'em_atraso', 'Cobrança preventiva em fase de ativação.')
-  `).run(companyId, 'Reduzir Inadimplência para 2,5%', objId, idMap['INADIMPLENCIA']);
-
-  db.prepare(`
-    INSERT INTO action_plans (
-      company_id, title, what, why, where_text, when_date, who, how, how_much,
-      objective_id, indicator_id, priority, start_date, due_date, completion_percent, checklist_json, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'critica', '2026-11-01', '2026-12-02', 30, ?, 'in_progress')
-  `).run(
-    companyId,
-    'Implantar régua automatizada de cobrança',
-    'Configurar alertas de vencimento por e-mail e WhatsApp integrados ao ERP.',
-    'Reduzir atrasos superiores a 15 dias na carteira de contratos.',
-    'Financeiro BH',
-    '2026-12-02',
-    'Mariana Vasconcelos',
-    'Integrar módulo de cobrança bancária e definir script de renegociação.',
-    1800,
-    objId,
-    idMap['INADIMPLENCIA'],
-    JSON.stringify([
-      { id: 'a1', text: 'Mapear clientes recorrentes em atraso', done: true },
-      { id: 'a2', text: 'Configurar régua automática D-3 e D+2', done: false },
-    ])
+    ) VALUES (?, ?, ?, ?, 4.8, 4.15, 2.5, 10, '2026-01-01', '2026-11-20', 'Mariana Vasconcelos', 'critica', 'lower_better', 'em_atraso', 'Cobrança preventiva em fase de ativação.')`,
+    [companyId, 'Reduzir Inadimplência para 2,5%', objId, idMap['INADIMPLENCIA']]
   );
 
-  db.prepare(`
-    INSERT INTO meetings (
+  await dataAdapter.execute(
+    `INSERT INTO action_plans (
+      company_id, title, what, why, where_text, when_date, who, how, how_much,
+      objective_id, indicator_id, priority, start_date, due_date, completion_percent, checklist_json, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'critica', '2026-11-01', '2026-12-02', 30, ?, 'in_progress')`,
+    [
+      companyId,
+      'Implantar régua automatizada de cobrança',
+      'Configurar alertas de vencimento por e-mail e WhatsApp integrados ao ERP.',
+      'Reduzir atrasos superiores a 15 dias na carteira de contratos.',
+      'Financeiro BH',
+      '2026-12-02',
+      'Mariana Vasconcelos',
+      'Integrar módulo de cobrança bancária e definir script de renegociação.',
+      1800,
+      objId,
+      idMap['INADIMPLENCIA'],
+      JSON.stringify([
+        { id: 'a1', text: 'Mapear clientes recorrentes em atraso', done: true },
+        { id: 'a2', text: 'Configurar régua automática D-3 e D+2', done: false },
+      ]),
+    ]
+  );
+
+  await dataAdapter.execute(
+    `INSERT INTO meetings (
       company_id, meeting_date, title, participants, agenda, results_analyzed,
       positives, problems_identified, decisions, pending_items, recommendations,
       next_steps, next_meeting_date
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    companyId,
-    '2026-11-05',
-    'Reunião Quinzenal de Caixa e Cobrança',
-    'Mariana Vasconcelos, Consultor',
-    'Revisão de fluxo de caixa e títulos em aberto.',
-    'Margem líquida em 17,6% próximo da meta de 18%.',
-    'Retenção de contratos acima de 94%.',
-    'Lançamentos de novembro pendentes e inadimplência acima da faixa.',
-    'Ativar régua de cobrança até fim de novembro.',
-    'Enviar balancete de novembro até 03/12.',
-    'Revisar cláusula de multa e reajuste nos novos contratos.',
-    'Reunião de fechamento de novembro.',
-    '2026-12-04'
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      companyId,
+      '2026-11-05',
+      'Reunião Quinzenal de Caixa e Cobrança',
+      'Mariana Vasconcelos, Consultor',
+      'Revisão de fluxo de caixa e títulos em aberto.',
+      'Margem líquida em 17,6% próximo da meta de 18%.',
+      'Retenção de contratos acima de 94%.',
+      'Lançamentos de novembro pendentes e inadimplência acima da faixa.',
+      'Ativar régua de cobrança até fim de novembro.',
+      'Enviar balancete de novembro até 03/12.',
+      'Revisar cláusula de multa e reajuste nos novos contratos.',
+      'Reunião de fechamento de novembro.',
+      '2026-12-04',
+    ]
   );
 }

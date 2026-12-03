@@ -1,13 +1,10 @@
 /**
  * Database-agnostic Data Access Layer (DAL) contracts.
  *
- * Current active engine: SQLite (`node:sqlite` in WAL mode), ideal for a single consultant
- * running in production without managed DB overhead.
- *
- * Future PostgreSQL migration path:
- * 1. Implement `PostgresAdapter` satisfying `DataAdapter` (translating `?` -> `$1..$N` or using Drizzle/pg).
- * 2. Swap adapter selection in `server/dal/index.ts` based on `env.dbClient === 'postgres'`.
- * 3. Gradually move remaining route SQL statements into `server/dal/repositories/*`.
+ * Supports both:
+ * - SQLite (`node:sqlite` in WAL mode) for zero-dependency local execution.
+ * - PostgreSQL / Supabase (`pg`) with schema + table-prefix isolation so multiple
+ *   projects sharing the same Supabase database never collide.
  */
 
 export type DatabaseDialect = 'sqlite' | 'postgres';
@@ -24,16 +21,24 @@ export interface DatabaseEngineInfo {
   engineLabel: string;
   journalMode: string;
   dalReadyForPostgres: boolean;
+  schema?: string;
+  tablePrefix?: string;
 }
 
-export interface DataAdapter {
+export interface QueryExecutor {
+  queryOne<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T | undefined>;
+  queryAll<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T[]>;
+  execute(sql: string, params?: SqlParam[]): Promise<ExecuteResult>;
+}
+
+export interface DataAdapter extends QueryExecutor {
   readonly dialect: DatabaseDialect;
-  queryOne<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): T | undefined;
-  queryAll<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): T[];
-  execute(sql: string, params?: SqlParam[]): ExecuteResult;
-  transaction<T>(fn: () => T): T;
-  healthCheck(): boolean;
-  getEngineInfo(): DatabaseEngineInfo;
+  execRaw(sql: string): Promise<void>;
+  transaction<T>(fn: (tx: QueryExecutor) => Promise<T>): Promise<T>;
+  healthCheck(): Promise<boolean>;
+  getEngineInfo(): Promise<DatabaseEngineInfo>;
+  getDatabaseSizeBytes(): Promise<number>;
+  close(): Promise<void>;
 }
 
 export interface UserEntity {
@@ -50,19 +55,19 @@ export interface UserEntity {
 }
 
 export interface UserRepository {
-  findById(id: number): UserEntity | null;
-  findByEmailForAuth(email: string): {
+  findById(id: number): Promise<UserEntity | null>;
+  findByEmailForAuth(email: string): Promise<{
     id: number;
     email: string;
     passwordHash: string;
     role: string;
     isActive: boolean;
-  } | null;
-  countAdminUsers(): number;
+  } | null>;
+  countAdminUsers(): Promise<number>;
 }
 
 export interface CompanyRepository {
-  isOwnedByConsultant(companyId: number, ownerId: number): boolean;
-  isActiveForClientPortal(companyId: number): boolean;
-  countByOwner(ownerId: number): number;
+  isOwnedByConsultant(companyId: number, ownerId: number): Promise<boolean>;
+  isActiveForClientPortal(companyId: number): Promise<boolean>;
+  countByOwner(ownerId: number): Promise<number>;
 }

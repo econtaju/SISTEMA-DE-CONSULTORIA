@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Award,
   BarChart3,
+  Bell,
   Briefcase,
   Building2,
   CalendarClock,
+  CheckCheck,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -16,11 +18,13 @@ import {
   Headphones,
   Layers,
   LogOut,
+  MailCheck,
   Menu,
   Moon,
   ScanSearch,
   Search,
   Settings,
+  ShieldAlert,
   SlidersHorizontal,
   Stethoscope,
   Sun,
@@ -28,7 +32,13 @@ import {
   User,
   X,
 } from 'lucide-react';
-import type { Company, GamificationOverviewPayload, NavModule, UserProfile } from '../types';
+import type {
+  AdminNotificationsResponse,
+  Company,
+  GamificationOverviewPayload,
+  NavModule,
+  UserProfile,
+} from '../types';
 import { FEATURES } from '../config/features';
 import {
   FOOTER_SETTINGS_ITEM,
@@ -114,6 +124,8 @@ export const AppShell: React.FC<AppShellProps> = ({
   });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [notifData, setNotifData] = useState<AdminNotificationsResponse | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResultPayload | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -125,6 +137,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const searchRef = useRef<HTMLDivElement | null>(null);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const notifRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     try {
@@ -166,6 +179,23 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const hudLevel = FEATURES.gamificacao && hudXp ? computeLevelFromXp(hudXp.leadXp) : null;
 
+  const isMasterAdmin = user.role === 'ADMIN';
+
+  useEffect(() => {
+    if (!isMasterAdmin) {
+      setNotifData(null);
+      return;
+    }
+    const loadNotifs = () => {
+      apiFetch<AdminNotificationsResponse>('/api/admin/notifications')
+        .then((res) => setNotifData(res))
+        .catch(() => {});
+    };
+    loadNotifs();
+    const timer = window.setInterval(loadNotifs, 30_000);
+    return () => window.clearInterval(timer);
+  }, [isMasterAdmin, refreshTick]);
+
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
       if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
@@ -173,6 +203,9 @@ export const AppShell: React.FC<AppShellProps> = ({
       }
       if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setUserMenuOpen(false);
+      }
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotificationsOpen(false);
       }
     };
     document.addEventListener('mousedown', onOutside);
@@ -597,6 +630,141 @@ export const AppShell: React.FC<AppShellProps> = ({
               </button>
             )}
 
+            {isMasterAdmin && (
+            <div ref={notifRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setNotificationsOpen((o) => !o);
+                  setUserMenuOpen(false);
+                }}
+                aria-label="Notificações e solicitações de acesso"
+                title="Notificações de segurança e solicitações de acesso"
+                className="relative p-2 rounded-lg border border-slate-200 dark:border-white/[0.09] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.05] transition-colors cursor-pointer"
+              >
+                <Bell className="w-4 h-4" />
+                {(notifData?.unreadCount ?? 0) > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center shadow-xs">
+                    {notifData!.unreadCount > 99 ? '99+' : notifData!.unreadCount}
+                  </span>
+                )}
+              </button>
+
+              {notificationsOpen && (
+                <div className="absolute right-0 top-12 w-88 sm:w-96 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl z-50 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-slate-900 dark:text-white">
+                        Alertas & Solicitações de Acesso
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {notifData?.unreadCount ?? 0} não lida(s) · {notifData?.pendingCount ?? 0} pendente(s)
+                      </div>
+                    </div>
+                    {(notifData?.unreadCount ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          apiFetch('/api/admin/notifications/read-all', { method: 'POST' })
+                            .then(() => apiFetch<AdminNotificationsResponse>('/api/admin/notifications'))
+                            .then((res) => setNotifData(res))
+                            .catch(() => {});
+                        }}
+                        className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5" />
+                        <span>Marcar lidas</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    {!notifData || notifData.notifications.length === 0 ? (
+                      <div className="py-8 px-4 text-center text-xs text-slate-500">
+                        Nenhuma tentativa bloqueada ou solicitação de acesso registrada até o momento.
+                      </div>
+                    ) : (
+                      notifData.notifications.slice(0, 10).map((item) => (
+                        <div
+                          key={item.id}
+                          onClick={() => {
+                            if (!item.isRead) {
+                              apiFetch(`/api/admin/notifications/${item.id}/read`, { method: 'POST' })
+                                .then(() => apiFetch<AdminNotificationsResponse>('/api/admin/notifications'))
+                                .then((res) => setNotifData(res))
+                                .catch(() => {});
+                            }
+                          }}
+                          className={`px-4 py-3 text-xs transition-colors cursor-pointer ${
+                            item.isRead
+                              ? 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                              : 'bg-indigo-50/60 dark:bg-indigo-500/[0.08] text-slate-900 dark:text-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <ShieldAlert
+                              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                                item.category.startsWith('blocked_')
+                                  ? 'text-rose-500'
+                                  : item.category === 'test_email'
+                                  ? 'text-emerald-500'
+                                  : 'text-indigo-500'
+                              }`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-semibold text-slate-900 dark:text-white truncate">
+                                {item.title}
+                              </div>
+                              <div className="mt-0.5 text-[11px] leading-relaxed">
+                                {item.message}
+                              </div>
+                              <div className="mt-1.5 flex items-center gap-2 text-[10px] text-slate-400">
+                                <span>
+                                  {new Date(item.createdAt).toLocaleString('pt-BR', {
+                                    day: '2-digit',
+                                    month: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                                {item.emailSent && (
+                                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                                    <MailCheck className="w-3 h-3" /> E-mail enviado
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-950 border-t border-slate-100 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotificationsOpen(false);
+                        try {
+                          window.sessionStorage.setItem('bph_settings_tab', 'security');
+                        } catch {
+                          // ignore
+                        }
+                        window.dispatchEvent(
+                          new CustomEvent('bph:open-settings-tab', { detail: 'security' })
+                        );
+                        onChangeModule('settings');
+                      }}
+                      className="w-full py-1.5 text-center text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Gerenciar em Segurança & Acessos
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+            )}
+
             <button
               type="button"
               onClick={onToggleTheme}
@@ -622,7 +790,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                     {user.name}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Administrador
+                    {isMasterAdmin ? 'Administrador Master' : 'Consultor Aprovado'}
                   </div>
                 </div>
               </button>

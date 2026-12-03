@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Briefcase,
   CheckCircle2,
   Clock,
@@ -8,16 +9,21 @@ import {
   Download,
   HardDrive,
   Layers,
+  Mail,
   Moon,
   Plus,
   RefreshCw,
+  Send,
   Shield,
+  ShieldCheck,
   Sun,
   Tag,
   Trash2,
   User,
+  XCircle,
 } from 'lucide-react';
 import type {
+  AdminNotificationsResponse,
   BackupStatusResponse,
   Company,
   Department,
@@ -68,7 +74,21 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   onDataChanged,
 }) => {
   const { notify } = useToast();
-  const [tab, setTab] = useState<'profile' | 'backup' | 'templates' | 'taxonomy' | 'consulting'>('profile');
+  const isMasterAdmin = user.role === 'ADMIN';
+  const [tab, setTab] = useState<
+    'profile' | 'security' | 'backup' | 'templates' | 'taxonomy' | 'consulting'
+  >(() => {
+    try {
+      const target = window.sessionStorage.getItem('bph_settings_tab');
+      if (target === 'security' && user.role === 'ADMIN') {
+        window.sessionStorage.removeItem('bph_settings_tab');
+        return 'security';
+      }
+    } catch {
+      // ignore
+    }
+    return 'profile';
+  });
 
   // Profile
   const [name, setName] = useState(user.name);
@@ -103,6 +123,24 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [creatingSnapshot, setCreatingSnapshot] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState<string | null>(null);
+
+  // Access Control & Notifications
+  const [securityData, setSecurityData] = useState<AdminNotificationsResponse | null>(null);
+  const [loadingSecurity, setLoadingSecurity] = useState(false);
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailTarget, setTestEmailTarget] = useState('');
+
+  const loadSecurityData = useCallback(async () => {
+    setLoadingSecurity(true);
+    try {
+      const data = await apiFetch<AdminNotificationsResponse>('/api/admin/notifications');
+      setSecurityData(data);
+    } catch {
+      // handled silently on first mount
+    } finally {
+      setLoadingSecurity(false);
+    }
+  }, []);
 
   const loadBackupStatus = useCallback(async () => {
     setLoadingBackups(true);
@@ -140,8 +178,60 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
 
   useEffect(() => {
     loadSettingsData();
-    void loadBackupStatus();
-  }, [loadSettingsData, loadBackupStatus]);
+    if (isMasterAdmin) {
+      void loadBackupStatus();
+      void loadSecurityData();
+    }
+  }, [isMasterAdmin, loadSettingsData, loadBackupStatus, loadSecurityData]);
+
+  useEffect(() => {
+    if (!isMasterAdmin) return;
+    const onSwitchTab = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail === 'security') {
+        setTab('security');
+        void loadSecurityData();
+      }
+    };
+    window.addEventListener('bph:open-settings-tab', onSwitchTab);
+    return () => window.removeEventListener('bph:open-settings-tab', onSwitchTab);
+  }, [isMasterAdmin, loadSecurityData]);
+
+  const handleReviewRequest = async (id: number, decision: 'approved' | 'rejected') => {
+    try {
+      await apiFetch(`/api/admin/access-requests/${id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ decision }),
+      });
+      await loadSecurityData();
+      onDataChanged();
+      notify(
+        decision === 'approved'
+          ? 'Solicitação marcada como aprovada.'
+          : 'Solicitação marcada como recusada.'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Erro ao atualizar solicitação.', 'error');
+    }
+  };
+
+  const handleSendTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSendingTestEmail(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>('/api/admin/notifications/test-email', {
+        method: 'POST',
+        body: JSON.stringify({ toEmail: testEmailTarget.trim() }),
+      });
+      await loadSecurityData();
+      onDataChanged();
+      notify(res.message);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Erro ao enviar e-mail de teste.', 'error');
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
 
   const triggerBlobDownload = (blob: Blob, filename: string) => {
     const objectUrl = URL.createObjectURL(blob);
@@ -345,7 +435,12 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
         {(
           [
             { id: 'profile', label: 'Perfil e segurança', icon: User },
-            { id: 'backup', label: 'Backup e produção', icon: Database },
+            ...(isMasterAdmin
+              ? ([
+                  { id: 'security', label: 'Segurança & Acessos', icon: Shield },
+                  { id: 'backup', label: 'Backup e produção', icon: Database },
+                ] as const)
+              : ([] as const)),
             { id: 'templates', label: 'Templates reutilizáveis', icon: Layers },
             { id: 'taxonomy', label: 'Categorias e departamentos', icon: Tag },
             { id: 'consulting', label: 'Consultoria e aparência', icon: Briefcase },
@@ -956,6 +1051,247 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
                 <Moon className="w-5 h-5 text-indigo-600" />
               )}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1B: SINGLE-USER SECURITY & ACCESS REQUESTS */}
+      {tab === 'security' && (
+        <div className="space-y-6">
+          <div className="grid lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <ShieldCheck className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Política de Acesso Único
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadSecurityData()}
+                  disabled={loadingSecurity}
+                  className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingSecurity ? 'animate-spin' : ''}`} />
+                  <span>Atualizar</span>
+                </button>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                  <div className="text-slate-500 dark:text-slate-400">Modo de usuário único</div>
+                  <div className="mt-1 font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    {securityData?.security.singleUserMode ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                        <span>Ativo (apenas você acessa)</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="w-4 h-4 text-amber-500" />
+                        <span>Desativado</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                  <div className="text-slate-500 dark:text-slate-400">Integração Resend (e-mail)</div>
+                  <div className="mt-1 font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    {securityData?.security.resendConfigured ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                        <span>Configurada e pronta</span>
+                      </>
+                    ) : (
+                      <>
+                        <AlertTriangle className="w-4 h-4 text-amber-500" />
+                        <span>Falta RESEND_API_KEY no .env</span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                  <div className="text-slate-500 dark:text-slate-400">Administrador autorizado</div>
+                  <div className="mt-1 font-mono text-[11px] font-semibold text-slate-900 dark:text-white truncate">
+                    {securityData?.security.adminAllowedEmail ||
+                      securityData?.security.soleAdminEmail ||
+                      user.email}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                  <div className="text-slate-500 dark:text-slate-400">Destino das notificações</div>
+                  <div className="mt-1 font-mono text-[11px] font-semibold text-slate-900 dark:text-white truncate">
+                    {securityData?.security.effectiveRecipientEmail || user.email}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Qualquer tentativa de login com outro e-mail, tentativa de criar outro usuário ou solicitação enviada pelo formulário de acesso fica gravada abaixo e dispara um alerta automático no sininho e via Resend.
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleSendTestEmail}
+              className="lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 space-y-4 flex flex-col justify-between"
+            >
+              <div className="space-y-3">
+                <div className="flex items-center gap-2.5">
+                  <Mail className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                    Testar e-mail via Resend
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Dispare um e-mail de teste para validar sua <code>RESEND_API_KEY</code> e confirmar a entrega na sua caixa de entrada.
+                </p>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    E-mail de destino (opcional)
+                  </label>
+                  <input
+                    type="email"
+                    value={testEmailTarget}
+                    onChange={(e) => setTestEmailTarget(e.target.value)}
+                    placeholder={securityData?.security.effectiveRecipientEmail || user.email}
+                    className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={sendingTestEmail}
+                className="h-10 px-4 rounded-lg btn-gold-primary disabled:opacity-60 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{sendingTestEmail ? 'Enviando teste...' : 'Enviar e-mail de teste'}</span>
+              </button>
+            </form>
+          </div>
+
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6">
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                  Histórico de Solicitações e Tentativas Bloqueadas
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Revise pedidos manuais de acesso e tentativas bloqueadas registradas no Supabase.
+                </p>
+              </div>
+              {(securityData?.unreadCount ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    apiFetch('/api/admin/notifications/read-all', { method: 'POST' })
+                      .then(() => loadSecurityData())
+                      .then(() => onDataChanged())
+                      .catch(() => {});
+                  }}
+                  className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Marcar todas como lidas
+                </button>
+              )}
+            </div>
+
+            {!securityData || securityData.requests.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-500">
+                Nenhuma solicitação ou tentativa bloqueada registrada até agora.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {securityData.requests.map((req) => (
+                  <div
+                    key={req.id}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                          {req.requesterName || req.requesterEmail}
+                        </span>
+                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                          {req.requesterEmail}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            req.requestType.startsWith('blocked_')
+                              ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                              : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300'
+                          }`}
+                        >
+                          {req.requestType === 'manual_request'
+                            ? 'Pedido manual'
+                            : req.requestType === 'blocked_setup'
+                            ? 'Cadastro bloqueado'
+                            : req.requestType === 'blocked_portal'
+                            ? 'Portal bloqueado'
+                            : 'Login bloqueado'}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            req.status === 'approved'
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                              : req.status === 'rejected'
+                              ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                          }`}
+                        >
+                          {req.status === 'approved'
+                            ? 'Aprovado'
+                            : req.status === 'rejected'
+                            ? 'Recusado'
+                            : 'Pendente'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        {req.companyName ? `Empresa: ${req.companyName} · ` : ''}
+                        {req.reason || 'Sem detalhes adicionais.'}
+                      </p>
+                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-3">
+                        <span>{formatDateTimeBR(req.createdAt)}</span>
+                        {req.ipAddress && <span>IP: {req.ipAddress}</span>}
+                        <span>
+                          Resend:{' '}
+                          {req.emailSent
+                            ? 'e-mail enviado'
+                            : req.emailError || 'e-mail não enviado'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {req.status !== 'approved' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleReviewRequest(req.id, 'approved')}
+                          className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Aprovar</span>
+                        </button>
+                      )}
+                      {req.status !== 'rejected' && (
+                        <button
+                          type="button"
+                          onClick={() => void handleReviewRequest(req.id, 'rejected')}
+                          className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5 text-rose-500" />
+                          <span>Recusar</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

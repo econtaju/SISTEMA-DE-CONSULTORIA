@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { env } from './env.ts';
 import { companyRepository, userRepository } from './dal/index.ts';
+import { evaluateSingleUserAccess, normalizeEmail } from './accessPolicy.ts';
+import { getSoleAdminUser, isEmailApprovedForAccess } from './notificationService.ts';
 
 const SESSION_SECRET = env.sessionSecret;
 const TOKEN_TTL_MS = env.sessionTtlMs;
@@ -91,38 +93,61 @@ export function verifySessionToken(
   }
 }
 
-export function getUserById(id: number): AuthUser | null {
+export async function getUserById(id: number): Promise<AuthUser | null> {
   return userRepository.findById(id);
 }
 
-export function requireAuth(
+export async function requireAuth(
   req: AuthRequest,
   res: Response,
   next: NextFunction
-): void {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Sessão não autenticada. Faça login para continuar.' });
-    return;
+): Promise<void> {
+  try {
+    const header = req.headers.authorization;
+    if (!header || !header.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Sessão não autenticada. Faça login para continuar.' });
+      return;
+    }
+    const token = header.slice('Bearer '.length).trim();
+    const payload = verifySessionToken(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Sessão expirada ou inválida. Faça login novamente.' });
+      return;
+    }
+    const user = await getUserById(payload.uid);
+    if (!user) {
+      res.status(401).json({ error: 'Usuário não encontrado.' });
+      return;
+    }
+    if (!user.isActive) {
+      res.status(403).json({ error: 'Acesso desativado. Fale com seu consultor.' });
+      return;
+    }
+    if (env.singleUserMode) {
+      const soleAdmin = await getSoleAdminUser();
+      const isApproved =
+        user.role === 'CLIENT' ? await isEmailApprovedForAccess(user.email) : false;
+      const decision = evaluateSingleUserAccess({
+        singleUserMode: env.singleUserMode,
+        configuredAllowedEmail: env.adminAllowedEmail,
+        existingAdminEmail: soleAdmin?.email,
+        attemptedEmail: user.email,
+        userRole: user.role,
+        isEmailApprovedRequest: isApproved,
+      });
+      if (!decision.allowed) {
+        res.status(403).json({
+          error: decision.reason || 'Acesso restrito ao administrador principal.',
+        });
+        return;
+      }
+    }
+    req.user = user;
+    req.token = token;
+    next();
+  } catch (err) {
+    next(err);
   }
-  const token = header.slice('Bearer '.length).trim();
-  const payload = verifySessionToken(token);
-  if (!payload) {
-    res.status(401).json({ error: 'Sessão expirada ou inválida. Faça login novamente.' });
-    return;
-  }
-  const user = getUserById(payload.uid);
-  if (!user) {
-    res.status(401).json({ error: 'Usuário não encontrado.' });
-    return;
-  }
-  if (!user.isActive) {
-    res.status(403).json({ error: 'Acesso desativado. Fale com seu consultor.' });
-    return;
-  }
-  req.user = user;
-  req.token = token;
-  next();
 }
 
 export function requireConsultant(
@@ -137,23 +162,43 @@ export function requireConsultant(
   next();
 }
 
-export function requireClientPortal(
+export function requireMasterAdmin(
   req: AuthRequest,
   res: Response,
   next: NextFunction
 ): void {
-  if (!req.user || req.user.role !== 'CLIENT' || !req.user.clientCompanyId) {
-    res.status(403).json({ error: 'Acesso restrito ao Portal do Cliente.' });
+  if (!req.user || req.user.role !== 'ADMIN') {
+    res.status(403).json({ error: 'Acesso restrito ao administrador master.' });
     return;
   }
-  if (!companyRepository.isActiveForClientPortal(req.user.clientCompanyId)) {
-    res.status(403).json({ error: 'Empresa não disponível para visualização.' });
+  if (env.adminAllowedEmail && normalizeEmail(req.user.email) !== env.adminAllowedEmail) {
+    res.status(403).json({ error: 'Acesso restrito ao e-mail master autorizado.' });
     return;
   }
   next();
 }
 
-export function assertCompanyOwnership(companyId: number, ownerId: number): boolean {
+export async function requireClientPortal(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    if (!req.user || req.user.role !== 'CLIENT' || !req.user.clientCompanyId) {
+      res.status(403).json({ error: 'Acesso restrito ao Portal do Cliente.' });
+      return;
+    }
+    if (!(await companyRepository.isActiveForClientPortal(req.user.clientCompanyId))) {
+      res.status(403).json({ error: 'Empresa não disponível para visualização.' });
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function assertCompanyOwnership(companyId: number, ownerId: number): Promise<boolean> {
   return companyRepository.isOwnedByConsultant(companyId, ownerId);
 }
 

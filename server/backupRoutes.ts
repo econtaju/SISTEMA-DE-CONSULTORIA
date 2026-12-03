@@ -1,15 +1,15 @@
 import fs from 'fs';
 import { Router } from 'express';
 import { z } from 'zod';
-import { db, DB_PATH, logAudit } from './db.ts';
-import { dataAdapter } from './dal/index.ts';
+import { DB_PATH, logAudit } from './db.ts';
+import { dataAdapter, sqliteDb } from './dal/index.ts';
+import { BPH_TABLES } from './dal/sqlDialect.ts';
 import { env, getProductionReadinessSummary } from './env.ts';
 import type { AuthRequest } from './auth.ts';
 import {
   createManualBackup,
   createTemporaryDownloadSnapshot,
   getBackupSchedulerState,
-  getDatabaseSizeBytes,
   listBackupFiles,
   resolveConfinedBackupPath,
 } from './backupService.ts';
@@ -24,29 +24,45 @@ const downloadQuerySchema = z.object({
  * GET /api/admin/backups
  * Consultant-only inventory of backups, retention policy, database engine, and production readiness booleans.
  */
-backupRouter.get('/admin/backups', (_req: AuthRequest, res) => {
-  const backups = listBackupFiles(env.backupDir);
-  const dailyBackups = backups.filter((b) => b.kind === 'daily');
+backupRouter.get('/admin/backups', async (_req: AuthRequest, res, next) => {
+  try {
+    const backups = dataAdapter.dialect === 'sqlite' ? listBackupFiles(env.backupDir) : [];
+    const dailyBackups = backups.filter((b) => b.kind === 'daily');
+    const [engine, databaseSizeBytes] = await Promise.all([
+      dataAdapter.getEngineInfo(),
+      dataAdapter.getDatabaseSizeBytes(),
+    ]);
 
-  res.json({
-    engine: dataAdapter.getEngineInfo(),
-    databaseSizeBytes: getDatabaseSizeBytes(DB_PATH),
-    scheduler: getBackupSchedulerState(),
-    dailyCount: dailyBackups.length,
-    totalCount: backups.length,
-    readiness: getProductionReadinessSummary(),
-    backups,
-  });
+    res.json({
+      engine,
+      databaseSizeBytes,
+      scheduler: getBackupSchedulerState(),
+      dailyCount: dailyBackups.length,
+      totalCount: backups.length,
+      readiness: getProductionReadinessSummary(),
+      backups,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 /**
  * POST /api/admin/backups/run
  * Consultant-only on-demand consistent SQLite snapshot stored in the backups directory.
  */
-backupRouter.post('/admin/backups/run', (req: AuthRequest, res) => {
+backupRouter.post('/admin/backups/run', async (req: AuthRequest, res) => {
+  if (dataAdapter.dialect !== 'sqlite' || !sqliteDb) {
+    res.status(400).json({
+      error:
+        'Snapshots locais .sqlite estão disponíveis apenas no modo SQLite. No modo PostgreSQL/Supabase, utilize o botão de download para exportar um snapshot JSON ou os backups automáticos do Supabase.',
+    });
+    return;
+  }
+
   try {
-    const created = createManualBackup(db, DB_PATH, env.backupDir);
-    logAudit(
+    const created = createManualBackup(sqliteDb, DB_PATH, env.backupDir);
+    await logAudit(
       req.user!.id,
       null,
       'backup_manual',
@@ -56,12 +72,13 @@ backupRouter.post('/admin/backups/run', (req: AuthRequest, res) => {
 
     const backups = listBackupFiles(env.backupDir);
     const dailyBackups = backups.filter((b) => b.kind === 'daily');
+    const databaseSizeBytes = await dataAdapter.getDatabaseSizeBytes();
 
     res.status(201).json({
       created,
       dailyCount: dailyBackups.length,
       totalCount: backups.length,
-      databaseSizeBytes: getDatabaseSizeBytes(DB_PATH),
+      databaseSizeBytes,
       backups,
     });
   } catch (err) {
@@ -76,14 +93,63 @@ backupRouter.post('/admin/backups/run', (req: AuthRequest, res) => {
 
 /**
  * GET /api/admin/backups/download
- * Streams either a specific existing backup (`?file=...`, strictly confined to backupsDir)
- * or a fresh live consistent snapshot of the SQLite database.
+ * Streams either a specific existing backup (`?file=...`, strictly confined to backupsDir),
+ * a fresh live consistent SQLite snapshot, or a full JSON export when connected to PostgreSQL/Supabase.
  */
-backupRouter.get('/admin/backups/download', (req: AuthRequest, res) => {
+backupRouter.get('/admin/backups/download', async (req: AuthRequest, res) => {
   const parsed = downloadQuerySchema.safeParse(req.query);
   if (!parsed.success) {
     res.status(400).json({ error: 'Parâmetro de arquivo inválido.' });
     return;
+  }
+
+  if (dataAdapter.dialect === 'postgres' || !sqliteDb) {
+    try {
+      const tables: Record<string, unknown[]> = {};
+      for (const tbl of BPH_TABLES) {
+        try {
+          tables[tbl] = await dataAdapter.queryAll(`SELECT * FROM ${tbl}`);
+        } catch {
+          tables[tbl] = [];
+        }
+      }
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const filename = `bph_supabase_export_${dateStr}.json`;
+
+      await logAudit(
+        req.user!.id,
+        null,
+        'backup_download',
+        'database',
+        `Download de exportação JSON do Supabase (${env.dbSchema}.${env.dbTablePrefix}*): ${filename}`
+      );
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(
+        JSON.stringify(
+          {
+            exportedAt: new Date().toISOString(),
+            dialect: 'postgres',
+            schema: env.dbSchema,
+            tablePrefix: env.dbTablePrefix,
+            tables,
+          },
+          null,
+          2
+        )
+      );
+      return;
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? `Falha ao exportar dados do Supabase: ${err.message}`
+            : 'Falha ao exportar dados do banco.',
+      });
+      return;
+    }
   }
 
   const requestedFile = parsed.data.file;
@@ -95,7 +161,7 @@ backupRouter.get('/admin/backups/download', (req: AuthRequest, res) => {
       return;
     }
 
-    logAudit(
+    await logAudit(
       req.user!.id,
       null,
       'backup_download',
@@ -119,12 +185,12 @@ backupRouter.get('/admin/backups/download', (req: AuthRequest, res) => {
   // Fresh live consistent snapshot
   try {
     const { tempPath, downloadFilename } = createTemporaryDownloadSnapshot(
-      db,
+      sqliteDb,
       DB_PATH,
       env.backupDir
     );
 
-    logAudit(
+    await logAudit(
       req.user!.id,
       null,
       'backup_download',

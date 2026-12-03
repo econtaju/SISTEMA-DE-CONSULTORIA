@@ -3,6 +3,11 @@ import path from 'path';
 import { z } from 'zod';
 import { parseAllowedOrigins } from '../src/utils/backupRetention.ts';
 
+const pgIdentifierSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z_][a-z0-9_]*$/i, 'Identificador PostgreSQL inválido (use apenas letras, números e _).');
+
 const rawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -13,9 +18,26 @@ const rawEnvSchema = z.object({
   SESSION_SECRET: z.string().trim().optional().default(''),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
   ADMIN_PASSCODE: z.string().trim().optional().default(''),
+  SINGLE_USER_MODE: z.string().trim().optional().default('true'),
+  ADMIN_ALLOWED_EMAIL: z.string().trim().optional().default(''),
+  ADMIN_NOTIFY_EMAIL: z.string().trim().optional().default(''),
+  RESEND_API_KEY: z.string().trim().optional().default(''),
+  RESEND_FROM_EMAIL: z
+    .string()
+    .trim()
+    .optional()
+    .default('Business Performance Hub <onboarding@resend.dev>'),
   BPH_DB_CLIENT: z.enum(['sqlite', 'postgres']).default('sqlite'),
   BPH_DB_PATH: z.string().trim().optional().default(''),
   DATABASE_URL: z.string().trim().optional().default(''),
+  BPH_DB_SCHEMA: pgIdentifierSchema.optional().default('bph_consultoria'),
+  BPH_DB_TABLE_PREFIX: z
+    .string()
+    .trim()
+    .regex(/^([a-z_][a-z0-9_]*)?$/i, 'Prefixo de tabela inválido (use apenas letras, números e _).')
+    .optional()
+    .default('bph_'),
+  BPH_DB_SSL: z.enum(['auto', 'require', 'verify-full', 'disable']).optional().default('auto'),
   BPH_BACKUP_DIR: z.string().trim().optional().default(''),
   BPH_BACKUP_RETENTION_COUNT: z.coerce.number().int().min(1).max(365).default(30),
   BPH_DAILY_BACKUP_HOUR: z.coerce.number().int().min(0).max(23).default(3),
@@ -54,14 +76,20 @@ const backupDir = values.BPH_BACKUP_DIR
   : path.resolve(process.cwd(), 'backups');
 
 const isProduction = values.NODE_ENV === 'production';
+const isVercel = Boolean(process.env.VERCEL);
+const resolvedDbClient: 'sqlite' | 'postgres' =
+  values.BPH_DB_CLIENT === 'postgres' || (isVercel && values.DATABASE_URL.length > 0)
+    ? 'postgres'
+    : 'sqlite';
 
 export const env = {
   nodeEnv: values.NODE_ENV,
   isProduction,
+  isVercel,
   port: values.PORT,
   appUrl: values.APP_URL,
   allowedOrigins: parseAllowedOrigins(values.CORS_ALLOWED_ORIGINS),
-  trustProxy: parseBooleanFlag(values.TRUST_PROXY, isProduction),
+  trustProxy: parseBooleanFlag(values.TRUST_PROXY, isProduction || isVercel),
   forceHttps: parseBooleanFlag(values.FORCE_HTTPS, false),
   sessionSecret: resolvedSessionSecret,
   sessionSecretConfigured: values.SESSION_SECRET.length >= 16,
@@ -70,9 +98,20 @@ export const env = {
   sessionTtlHours: values.SESSION_TTL_HOURS,
   adminPasscode: values.ADMIN_PASSCODE,
   hasAdminPasscode: values.ADMIN_PASSCODE.length > 0,
-  dbClient: values.BPH_DB_CLIENT,
+  singleUserMode: parseBooleanFlag(values.SINGLE_USER_MODE, true),
+  adminAllowedEmail: values.ADMIN_ALLOWED_EMAIL.toLowerCase(),
+  adminNotifyEmail: values.ADMIN_NOTIFY_EMAIL.toLowerCase(),
+  resendApiKey: values.RESEND_API_KEY,
+  resendConfigured: values.RESEND_API_KEY.length > 0,
+  resendFromEmail:
+    values.RESEND_FROM_EMAIL || 'Business Performance Hub <onboarding@resend.dev>',
+  dbClient: resolvedDbClient,
   dbPath,
+  databaseUrl: values.DATABASE_URL,
   databaseUrlConfigured: values.DATABASE_URL.length > 0,
+  dbSchema: values.BPH_DB_SCHEMA.toLowerCase(),
+  dbTablePrefix: values.BPH_DB_TABLE_PREFIX.toLowerCase(),
+  dbSslMode: values.BPH_DB_SSL,
   backupDir,
   backupRetentionCount: values.BPH_BACKUP_RETENTION_COUNT,
   dailyBackupHour: values.BPH_DAILY_BACKUP_HOUR,
@@ -87,6 +126,8 @@ export interface ProductionReadinessSummary {
   forceHttpsEnabled: boolean;
   corsRestricted: boolean;
   adminPasscodeEnvConfigured: boolean;
+  singleUserMode: boolean;
+  resendConfigured: boolean;
   dbClient: 'sqlite' | 'postgres';
   backupRetentionCount: number;
   dailyBackupHour: number;
@@ -106,6 +147,8 @@ export function getProductionReadinessSummary(): ProductionReadinessSummary {
     forceHttpsEnabled: env.forceHttps,
     corsRestricted: env.allowedOrigins.length > 0,
     adminPasscodeEnvConfigured: env.hasAdminPasscode,
+    singleUserMode: env.singleUserMode,
+    resendConfigured: env.resendConfigured,
     dbClient: env.dbClient,
     backupRetentionCount: env.backupRetentionCount,
     dailyBackupHour: env.dailyBackupHour,

@@ -297,10 +297,15 @@ export function getBackupSchedulerState(): BackupSchedulerState {
  * 2. Runs a lightweight hourly check keeping the last 30 daily backups (`BPH_BACKUP_RETENTION_COUNT`).
  * Uses `.unref()` so the interval never prevents graceful process exit.
  */
-export function startDailyBackupScheduler(db: DatabaseSync, dbPath: string): void {
+export function startDailyBackupScheduler(db: DatabaseSync | null, dbPath: string): void {
   if (schedulerTimer) {
     clearInterval(schedulerTimer);
     schedulerTimer = null;
+  }
+
+  if (!db) {
+    schedulerState.active = false;
+    return;
   }
 
   schedulerState.active = true;

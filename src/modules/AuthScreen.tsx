@@ -2,9 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  Building2,
+  CheckCircle2,
   KeyRound,
   Lock,
   Mail,
+  Send,
   ShieldCheck,
   User,
 } from 'lucide-react';
@@ -20,8 +23,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onAuthenticated,
   isPortalEntry = false,
 }) => {
-  const [mode, setMode] = useState<'loading' | 'setup' | 'login' | 'recover'>('loading');
+  const [mode, setMode] = useState<'loading' | 'setup' | 'login' | 'recover' | 'request'>('loading');
+  const [returnMode, setReturnMode] = useState<'setup' | 'login'>('login');
   const [envPasscodeActive, setEnvPasscodeActive] = useState(false);
+  const [singleUserMode, setSingleUserMode] = useState(true);
+  const [restrictedEmailSetup, setRestrictedEmailSetup] = useState(false);
 
   const [name, setName] = useState('');
   const [title, setTitle] = useState('Consultor Empresarial Sênior');
@@ -29,18 +35,33 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [password, setPassword] = useState('');
   const [recoveryPhrase, setRecoveryPhrase] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [reqName, setReqName] = useState('');
+  const [reqEmail, setReqEmail] = useState('');
+  const [reqCompany, setReqCompany] = useState('');
+  const [reqPassword, setReqPassword] = useState('');
+  const [reqReason, setReqReason] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    apiFetch<{ initialized: boolean; envPasscodeActive: boolean }>('/api/auth/status')
+    apiFetch<{
+      initialized: boolean;
+      envPasscodeActive: boolean;
+      singleUserMode?: boolean;
+      restrictedEmailSetup?: boolean;
+    }>('/api/auth/status')
       .then((res) => {
         setEnvPasscodeActive(res.envPasscodeActive);
-        setMode(res.initialized ? 'login' : 'setup');
+        setSingleUserMode(res.singleUserMode ?? true);
+        setRestrictedEmailSetup(Boolean(res.restrictedEmailSetup));
+        const nextMode = res.initialized ? 'login' : 'setup';
+        setReturnMode(nextMode);
+        setMode(nextMode);
       })
       .catch(() => {
+        setReturnMode('login');
         setMode('login');
       });
   }, []);
@@ -103,7 +124,36 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  if (isPortalEntry && mode === 'login') {
+  const handleRequestAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessMsg(null);
+    setSubmitting(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>('/api/auth/request-access', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: reqName,
+          email: reqEmail,
+          companyName: reqCompany,
+          password: reqPassword,
+          reason: reqReason,
+        }),
+      });
+      setSuccessMsg(res.message);
+      setReqName('');
+      setReqEmail('');
+      setReqCompany('');
+      setReqPassword('');
+      setReqReason('');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Erro ao enviar solicitação de acesso.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (isPortalEntry && (mode === 'login' || mode === 'request')) {
     return (
       <div
         data-testid="portal-login-screen"
@@ -185,6 +235,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <p className="mt-5 text-center text-xs text-slate-400">
               Precisa redefinir sua senha? Fale diretamente com o seu consultor.
             </p>
+            {singleUserMode && (
+              <div className="mt-3 pt-3 border-t border-slate-100 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setSuccessMsg(null);
+                    setMode('request');
+                  }}
+                  className="text-xs font-medium text-indigo-600 hover:underline cursor-pointer"
+                >
+                  Não tem acesso? Solicitar autorização ao administrador
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -396,6 +461,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </form>
+
+                {restrictedEmailSetup && (
+                  <p className="mt-3 text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-lg px-3 py-2">
+                    Cadastro restrito ao e-mail configurado em <code>ADMIN_ALLOWED_EMAIL</code>.
+                  </p>
+                )}
+
+                <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Não é o administrador?
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setSuccessMsg(null);
+                      setReturnMode('setup');
+                      setMode('request');
+                    }}
+                    className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    Solicitar acesso
+                  </button>
+                </div>
               </>
             )}
 
@@ -486,6 +575,34 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </form>
+
+                {singleUserMode && (
+                  <div className="mt-4 p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 flex items-start gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>Acesso protegido:</strong> tentativas não autorizadas e novos cadastros enviam alerta por e-mail ao usuário master com aprovação.
+                    </span>
+                  </div>
+                )}
+
+                <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Precisa de acesso à plataforma?
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="open-request-access-btn"
+                    onClick={() => {
+                      setError(null);
+                      setSuccessMsg(null);
+                      setReturnMode('login');
+                      setMode('request');
+                    }}
+                    className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    Solicitar acesso
+                  </button>
+                </div>
               </>
             )}
 
@@ -571,6 +688,154 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       className="flex-1 h-10 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
                     >
                       {submitting ? 'Redefinindo...' : 'Redefinir senha'}
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+
+            {mode === 'request' && (
+              <>
+                <h2 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+                  Solicitar acesso
+                </h2>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1.5">
+                  O acesso direto é restrito ao administrador. Preencha os dados abaixo para enviar uma notificação ao responsável.
+                </p>
+
+                {successMsg && (
+                  <div className="mt-4 p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{successMsg}</span>
+                  </div>
+                )}
+
+                {error && (
+                  <div className="mt-4 p-3 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+                    {error}
+                  </div>
+                )}
+
+                <form onSubmit={handleRequestAccess} className="mt-5 space-y-3.5">
+                  <div>
+                    <label
+                      htmlFor="req-name"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Seu nome completo
+                    </label>
+                    <div className="relative">
+                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                      <input
+                        id="req-name"
+                        type="text"
+                        required
+                        minLength={2}
+                        value={reqName}
+                        onChange={(e) => setReqName(e.target.value)}
+                        placeholder="Nome e sobrenome"
+                        className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="req-email"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Seu e-mail
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                      <input
+                        id="req-email"
+                        type="email"
+                        required
+                        value={reqEmail}
+                        onChange={(e) => setReqEmail(e.target.value)}
+                        placeholder="voce@empresa.com.br"
+                        className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="req-company"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Empresa (opcional)
+                    </label>
+                    <div className="relative">
+                      <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                      <input
+                        id="req-company"
+                        type="text"
+                        value={reqCompany}
+                        onChange={(e) => setReqCompany(e.target.value)}
+                        placeholder="Nome da empresa"
+                        className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="req-password"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Senha desejada para acesso (mín. 6 caracteres)
+                    </label>
+                    <div className="relative">
+                      <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                      <input
+                        id="req-password"
+                        type="password"
+                        required
+                        minLength={6}
+                        value={reqPassword}
+                        onChange={(e) => setReqPassword(e.target.value)}
+                        placeholder="Escolha uma senha para quando for aprovado"
+                        className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="req-reason"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      Motivo da solicitação
+                    </label>
+                    <textarea
+                      id="req-reason"
+                      rows={3}
+                      required
+                      minLength={4}
+                      value={reqReason}
+                      onChange={(e) => setReqReason(e.target.value)}
+                      placeholder="Explique por que precisa acessar o painel ou qual empresa deseja acompanhar."
+                      className="w-full p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setSuccessMsg(null);
+                        setMode(returnMode);
+                      }}
+                      className="px-4 h-10 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Voltar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="flex-1 h-10 rounded-lg btn-gold-primary disabled:opacity-60 text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{submitting ? 'Enviando...' : 'Enviar solicitação'}</span>
                     </button>
                   </div>
                 </form>
