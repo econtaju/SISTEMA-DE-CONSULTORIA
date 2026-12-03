@@ -14,9 +14,9 @@ import {
   calculateGoalProgress,
   computeIndicatorAnalytics,
   evaluateTargetSentiment,
-} from './analyticsEngine';
-import { formatPeriodKey, resolveUnifiedIndicatorTarget } from './goalTargetResolver';
-import { MONTHS_PT_SHORT } from './brNumber';
+} from './analyticsEngine.ts';
+import { formatPeriodKey, resolveUnifiedIndicatorTarget } from './goalTargetResolver.ts';
+import { MONTHS_PT_SHORT } from './brNumber.ts';
 
 export const FRIENDLY_INDICATOR_DEFAULTS: Record<
   string,

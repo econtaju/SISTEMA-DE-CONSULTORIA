@@ -5,7 +5,7 @@ import type {
   IndicatorDirection,
   MonthlyEntry,
 } from '../types';
-import { evaluateFormula } from './formulaEngine';
+import { evaluateFormula } from './formulaEngine.ts';
 
 export type SemanticPerformance = 'positive' | 'warning' | 'critical' | 'neutral';
 

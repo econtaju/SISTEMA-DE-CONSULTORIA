@@ -8,7 +8,7 @@ import type {
   MindMapNodeClassification,
   MindMapNodeShape,
 } from '../types';
-import { applyMindMapLayout, wouldCreateCycle } from './mindMapLayout';
+import { applyMindMapLayout, wouldCreateCycle } from './mindMapLayout.ts';
 
 export interface MindMapLlmContextPayload {
   company: {
