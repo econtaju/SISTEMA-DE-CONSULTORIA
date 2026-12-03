@@ -8,9 +8,8 @@ import {
 } from '../src/utils/predefinedLibrary.ts';
 
 /**
- * Seeds clearly labeled demonstration client companies ([Demo]) and system templates
- * for a newly created consultant administrator, keeping demo records clearly flagged (`is_demo = 1`)
- * and completely isolated from real companies created by the consultant.
+ * Seeds structural consulting types and reusable system templates for a newly created user,
+ * without creating mocked/demo client companies.
  */
 export async function seedOwnerDefaults(ownerId: number): Promise<void> {
   // Consulting types
@@ -44,18 +43,6 @@ export async function seedOwnerDefaults(ownerId: number): Promise<void> {
       );
     }
   }
-
-  // Only seed demo companies if user has zero companies
-  const existingCompanies = await dataAdapter.queryOne<{ c: number }>(
-    `SELECT COUNT(*) as c FROM companies WHERE owner_id = ?`,
-    [ownerId]
-  );
-  if (Number(existingCompanies?.c ?? 0) > 0) return;
-
-  await dataAdapter.transaction(async () => {
-    await seedVerticeDemo(ownerId);
-    await seedApiceDemo(ownerId);
-  });
 }
 
 export async function bootstrapCompanyDefaults(companyId: number): Promise<void> {
