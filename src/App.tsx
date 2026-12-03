@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useState } from 'react';
 import { Building2 } from 'lucide-react';
 import type { Company, NavModule, UserProfile } from './types';
 import { FEATURES } from './config/features';
@@ -14,24 +14,69 @@ import { ToastProvider } from './components/ui/Toast';
 import { EmptyState } from './components/ui/EmptyState';
 import { AuthScreen } from './modules/AuthScreen';
 import { AppShell } from './modules/AppShell';
-import { ClientPortalShell } from './modules/ClientPortalShell';
 import { PortfolioOverview } from './modules/PortfolioOverview';
 import { CompaniesModule, type CompanyModalIntent } from './modules/CompaniesModule';
-import { InitialAnalysisModule } from './modules/InitialAnalysisModule';
-import { CompanyDashboardModule } from './modules/CompanyDashboardModule';
-import { IndicatorsModule } from './modules/IndicatorsModule';
-import { MonthlyEntriesModule } from './modules/MonthlyEntriesModule';
-import { DiagnosticsModule } from './modules/DiagnosticsModule';
-import { MindMapModule } from './modules/MindMapModule';
-import { SimulationsModule } from './modules/SimulationsModule';
-import { BscModule } from './modules/BscModule';
-import { GoalsModule } from './modules/GoalsModule';
-import { ActionPlansModule } from './modules/ActionPlansModule';
-import { MeetingsModule } from './modules/MeetingsModule';
-import { ReportsModule } from './modules/ReportsModule';
-import { SettingsModule } from './modules/SettingsModule';
-import { GamificationHubModule } from './modules/GamificationHubModule';
-import { OperationsHubModule } from './modules/OperationsHubModule';
+
+const ClientPortalShell = lazy(() =>
+  import('./modules/ClientPortalShell').then((m) => ({ default: m.ClientPortalShell }))
+);
+const InitialAnalysisModule = lazy(() =>
+  import('./modules/InitialAnalysisModule').then((m) => ({ default: m.InitialAnalysisModule }))
+);
+const CompanyDashboardModule = lazy(() =>
+  import('./modules/CompanyDashboardModule').then((m) => ({ default: m.CompanyDashboardModule }))
+);
+const IndicatorsModule = lazy(() =>
+  import('./modules/IndicatorsModule').then((m) => ({ default: m.IndicatorsModule }))
+);
+const MonthlyEntriesModule = lazy(() =>
+  import('./modules/MonthlyEntriesModule').then((m) => ({ default: m.MonthlyEntriesModule }))
+);
+const DiagnosticsModule = lazy(() =>
+  import('./modules/DiagnosticsModule').then((m) => ({ default: m.DiagnosticsModule }))
+);
+const MindMapModule = lazy(() =>
+  import('./modules/MindMapModule').then((m) => ({ default: m.MindMapModule }))
+);
+const SimulationsModule = lazy(() =>
+  import('./modules/SimulationsModule').then((m) => ({ default: m.SimulationsModule }))
+);
+const BscModule = lazy(() =>
+  import('./modules/BscModule').then((m) => ({ default: m.BscModule }))
+);
+const GoalsModule = lazy(() =>
+  import('./modules/GoalsModule').then((m) => ({ default: m.GoalsModule }))
+);
+const ActionPlansModule = lazy(() =>
+  import('./modules/ActionPlansModule').then((m) => ({ default: m.ActionPlansModule }))
+);
+const MeetingsModule = lazy(() =>
+  import('./modules/MeetingsModule').then((m) => ({ default: m.MeetingsModule }))
+);
+const ReportsModule = lazy(() =>
+  import('./modules/ReportsModule').then((m) => ({ default: m.ReportsModule }))
+);
+const SettingsModule = lazy(() =>
+  import('./modules/SettingsModule').then((m) => ({ default: m.SettingsModule }))
+);
+const GamificationHubModule = lazy(() =>
+  import('./modules/GamificationHubModule').then((m) => ({ default: m.GamificationHubModule }))
+);
+const OperationsHubModule = lazy(() =>
+  import('./modules/OperationsHubModule').then((m) => ({ default: m.OperationsHubModule }))
+);
+
+const ModuleLoadingFallback: React.FC = () => (
+  <div className="space-y-4 py-6 animate-pulse">
+    <div className="h-7 w-56 rounded-lg bg-slate-200 dark:bg-white/[0.06]" />
+    <div className="grid sm:grid-cols-3 gap-4">
+      <div className="h-28 rounded-xl bg-slate-200/80 dark:bg-white/[0.04]" />
+      <div className="h-28 rounded-xl bg-slate-200/80 dark:bg-white/[0.04]" />
+      <div className="h-28 rounded-xl bg-slate-200/80 dark:bg-white/[0.04]" />
+    </div>
+    <div className="h-64 rounded-xl bg-slate-200/70 dark:bg-white/[0.03]" />
+  </div>
+);
 
 function MainApp() {
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -95,12 +140,14 @@ function MainApp() {
   const navigateTo = useCallback(
     (target: NavModule, opts?: { diagnosticsView?: DiagnosticsViewMode; replace?: boolean }) => {
       const resolved = resolveModuleNavigation(target, activeUsarBsc, opts?.diagnosticsView);
-      setActiveModule(resolved.module);
-      if (resolved.diagnosticsView) {
-        setDiagnosticsView(resolved.diagnosticsView);
-      } else if (resolved.module === 'diagnostics') {
-        setDiagnosticsView(opts?.diagnosticsView ?? 'gut');
-      }
+      startTransition(() => {
+        setActiveModule(resolved.module);
+        if (resolved.diagnosticsView) {
+          setDiagnosticsView(resolved.diagnosticsView);
+        } else if (resolved.module === 'diagnostics') {
+          setDiagnosticsView(opts?.diagnosticsView ?? 'gut');
+        }
+      });
       syncUrl(resolved.canonicalPath, Boolean(opts?.replace || resolved.redirectedFrom));
     },
     [activeUsarBsc, syncUrl]
@@ -264,7 +311,11 @@ function MainApp() {
   }
 
   if (user.role === 'CLIENT') {
-    return <ClientPortalShell user={user} onLogout={handleLogout} />;
+    return (
+      <Suspense fallback={<ModuleLoadingFallback />}>
+        <ClientPortalShell user={user} onLogout={handleLogout} />
+      </Suspense>
+    );
   }
 
   const renderMissingCompany = () => (
@@ -532,7 +583,7 @@ function MainApp() {
       onLogout={handleLogout}
       refreshTick={refreshTick}
     >
-      {renderModule()}
+      <Suspense fallback={<ModuleLoadingFallback />}>{renderModule()}</Suspense>
     </AppShell>
   );
 }
