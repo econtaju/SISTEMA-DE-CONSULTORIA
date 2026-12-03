@@ -71,8 +71,8 @@ export class PostgresDataAdapter implements DataAdapter {
     this.pool = new Pool({
       connectionString: config.connectionString,
       ssl: resolveSslConfig(config.connectionString, config.sslMode),
-      max: process.env.VERCEL ? 3 : 5,
-      idleTimeoutMillis: 30_000,
+      max: process.env.VERCEL ? 2 : 3,
+      idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 15_000,
     });
   }
