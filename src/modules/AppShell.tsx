@@ -8,6 +8,7 @@ import {
   CalendarClock,
   CheckCheck,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -42,8 +43,15 @@ import type {
 import { FEATURES } from '../config/features';
 import {
   FOOTER_SETTINGS_ITEM,
+  buildActionIntent,
+  buildObjectiveIntent,
+  getSequentialCascadeItems,
   getVisibleNavItems,
+  resolveNavigationIntent,
+  resolveObjectivesModule,
+  type BscSubTab,
   type DiagnosticsViewMode,
+  type NavigationIntent,
 } from '../utils/navigation';
 import { SearchableSelect } from '../components/ui/SearchableSelect';
 import { HudRadialGauge } from '../components/ui/HudRadialGauge';
@@ -58,6 +66,7 @@ interface AppShellProps {
   onChangeCompany: (companyId: number) => void;
   activeModule: NavModule;
   onChangeModule: (mod: NavModule) => void;
+  onNavigateWithIntent?: (intent: NavigationIntent) => void;
   diagnosticsView?: DiagnosticsViewMode;
   year: number;
   month: number;
@@ -105,6 +114,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onChangeCompany,
   activeModule,
   onChangeModule,
+  onNavigateWithIntent,
   diagnosticsView = 'gut',
   year,
   month,
@@ -129,6 +139,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResultPayload | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [okrMenuOpen, setOkrMenuOpen] = useState(true);
+  const [activeBscSubTab, setActiveBscSubTab] = useState<BscSubTab>('map');
+  const prevModuleRef = useRef<NavModule>(activeModule);
   const [hudXp, setHudXp] = useState<{
     leadXp: number;
     totalXp: number;
@@ -231,17 +244,176 @@ export const AppShell: React.FC<AppShellProps> = ({
     return () => clearTimeout(timer);
   }, [searchQuery, activeCompanyId]);
 
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<BscSubTab>).detail;
+      if (detail) setActiveBscSubTab(detail);
+    };
+    window.addEventListener('bph:bsc-tab', handler);
+    return () => window.removeEventListener('bph:bsc-tab', handler);
+  }, []);
+
   const activeCompany = companies.find((c) => c.id === activeCompanyId) || null;
-  const visibleNavItems = getVisibleNavItems(Boolean(activeCompany?.usarBsc));
+  const usarBsc = Boolean(activeCompany?.usarBsc);
+
+  useEffect(() => {
+    const prev = prevModuleRef.current;
+    prevModuleRef.current = activeModule;
+    if (prev !== activeModule && (activeModule === 'bsc' || activeModule === 'strategy')) {
+      let pendingTab: string | null = null;
+      try {
+        pendingTab = window.sessionStorage.getItem('bph_bsc_tab');
+      } catch {
+        // ignore storage errors
+      }
+      if (pendingTab === 'map' || pendingTab === 'cascade' || pendingTab === 'planning') {
+        setActiveBscSubTab(pendingTab === 'map' && !usarBsc ? 'planning' : pendingTab);
+      } else {
+        setActiveBscSubTab(activeModule === 'bsc' && usarBsc ? 'map' : 'planning');
+      }
+    } else if (!usarBsc && activeBscSubTab === 'map') {
+      setActiveBscSubTab('planning');
+    }
+  }, [activeModule, usarBsc, activeBscSubTab]);
+
+  const visibleNavItems = getVisibleNavItems(usarBsc);
   const years = [2024, 2025, 2026, 2027];
 
   const renderSidebarLinks = (isMobile = false) => {
     let lastSection = '';
+    const cascadeKeys = new Set<NavModule>(['strategy', 'bsc', 'goals', 'actions']);
+    let renderedCascadeGroup = false;
+    const sequentialSteps = getSequentialCascadeItems(usarBsc);
+
     return (
       <nav aria-label="Menu principal" className="flex-1 overflow-y-auto py-3 px-2.5 space-y-0.5">
         {visibleNavItems.map((item) => {
           const Icon = NAV_ICON_BY_KEY[item.key] || Briefcase;
           const isActive = activeModule === item.key;
+
+          if ((!collapsed || isMobile) && cascadeKeys.has(item.key)) {
+            if (renderedCascadeGroup) return null;
+            renderedCascadeGroup = true;
+            const isGroupActive = cascadeKeys.has(activeModule);
+            lastSection = 'ESTRATÉGIA';
+            const cascadeLinks = sequentialSteps.map((step) => {
+              const isObjectivesStep = step.id === 'okr-objectives';
+              const isCascadeMapStep = step.id === 'okr-cascade-map';
+              const active = isObjectivesStep
+                ? (activeModule === 'strategy' || activeModule === 'bsc') &&
+                  activeBscSubTab !== 'cascade'
+                : isCascadeMapStep
+                  ? (activeModule === 'strategy' || activeModule === 'bsc') &&
+                    activeBscSubTab === 'cascade'
+                  : activeModule === step.targetModule;
+
+              return {
+                id: step.id,
+                label: step.label,
+                badge: step.badge,
+                active,
+                onClick: () => {
+                  if (step.subTab) {
+                    setActiveBscSubTab(step.subTab);
+                    try {
+                      window.sessionStorage.setItem('bph_bsc_tab', step.subTab);
+                    } catch {
+                      // ignore storage errors
+                    }
+                    window.dispatchEvent(new CustomEvent('bph:bsc-tab', { detail: step.subTab }));
+                  }
+                  if (onNavigateWithIntent) {
+                    onNavigateWithIntent(
+                      resolveNavigationIntent(
+                        {
+                          targetModule: step.targetModule,
+                          ...(step.subTab ? { subTab: step.subTab } : {}),
+                        },
+                        usarBsc
+                      ).intent
+                    );
+                  } else {
+                    onChangeModule(step.targetModule);
+                  }
+                  setMobileMenuOpen(false);
+                },
+              };
+            });
+
+            return (
+              <React.Fragment key="okr-cascade-group">
+                <div className="px-3 pt-3.5 pb-1 text-[10px] font-bold tracking-wider uppercase text-slate-400 dark:text-slate-500">
+                  ESTRATÉGIA & OKR
+                </div>
+                <div className="rounded-xl border border-slate-200/70 dark:border-white/[0.06] bg-slate-50/70 dark:bg-white/[0.02] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setOkrMenuOpen((o) => !o)}
+                    aria-expanded={okrMenuOpen}
+                    aria-controls="okr-cascade-submenu"
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-[13px] transition-all cursor-pointer ${
+                      isGroupActive
+                        ? 'bg-gradient-to-r from-[#D4AF37]/20 via-[#D4AF37]/10 to-transparent text-[#75530B] dark:text-[#F0D078] font-semibold'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-white/[0.04] font-medium'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Compass className="w-4 h-4 shrink-0 text-[#B8922A] dark:text-[#D4AF37]" />
+                      <span className="truncate">
+                        {usarBsc ? 'Cascata OKR & BSC' : 'Cascata OKR & Estratégia'}
+                      </span>
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                        okrMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                  {okrMenuOpen && (
+                    <div
+                      id="okr-cascade-submenu"
+                      className="mt-1 ml-3.5 pl-2.5 border-l border-[#D4AF37]/30 space-y-0.5 pb-1"
+                    >
+                      {cascadeLinks.map((sub) => (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={sub.onClick}
+                          aria-current={sub.active ? 'page' : undefined}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[12px] transition-all cursor-pointer ${
+                            sub.active
+                              ? 'bg-[#D4AF37]/15 text-[#75530B] dark:text-[#F0D078] font-semibold'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/70 dark:hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          <span className="truncate">{sub.label}</span>
+                          <span
+                            className={`text-[9px] px-1.5 py-0.5 rounded font-semibold uppercase tracking-wide shrink-0 ${
+                              sub.active
+                                ? 'bg-[#D4AF37]/25 text-[#75530B] dark:text-[#F0D078]'
+                                : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {sub.badge}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </React.Fragment>
+            );
+          }
+
+          if (collapsed && !isMobile && usarBsc && item.key === 'bsc') {
+            return null;
+          }
+
+          const effectiveActive =
+            collapsed && !isMobile && item.key === 'strategy'
+              ? activeModule === 'strategy' || activeModule === 'bsc'
+              : isActive;
+
           const showSection = (!collapsed || isMobile) && item.section !== lastSection;
           lastSection = item.section;
           return (
@@ -254,18 +426,44 @@ export const AppShell: React.FC<AppShellProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onChangeModule(item.key);
+                  if (item.key === 'strategy' || item.key === 'bsc') {
+                    const targetModule = resolveObjectivesModule(usarBsc);
+                    const nextTab: BscSubTab = usarBsc ? 'map' : 'planning';
+                    setActiveBscSubTab(nextTab);
+                    try {
+                      window.sessionStorage.setItem('bph_bsc_tab', nextTab);
+                    } catch {
+                      // ignore storage errors
+                    }
+                    window.dispatchEvent(new CustomEvent('bph:bsc-tab', { detail: nextTab }));
+                    if (onNavigateWithIntent) {
+                      onNavigateWithIntent(
+                        resolveNavigationIntent({ targetModule, subTab: nextTab }, usarBsc).intent
+                      );
+                    } else {
+                      onChangeModule(targetModule);
+                    }
+                  } else if (
+                    (item.key === 'goals' || item.key === 'actions') &&
+                    onNavigateWithIntent
+                  ) {
+                    onNavigateWithIntent(
+                      resolveNavigationIntent({ targetModule: item.key }, usarBsc).intent
+                    );
+                  } else {
+                    onChangeModule(item.key);
+                  }
                   setMobileMenuOpen(false);
                 }}
                 title={collapsed && !isMobile ? item.label : undefined}
-                aria-current={isActive ? 'page' : undefined}
+                aria-current={effectiveActive ? 'page' : undefined}
                 className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all cursor-pointer ${
-                  isActive
+                  effectiveActive
                     ? 'bg-gradient-to-r from-[#D4AF37]/20 via-[#D4AF37]/8 to-transparent text-[#75530B] dark:text-[#F0D078] border border-[#D4AF37]/35 font-semibold'
                     : 'border border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-white/[0.04] hover:text-slate-900 dark:hover:text-slate-100 font-medium'
                 } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
               >
-                <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#B6881D] dark:text-[#E5C158]' : ''}`} />
+                <Icon className={`w-4 h-4 shrink-0 ${effectiveActive ? 'text-[#B6881D] dark:text-[#E5C158]' : ''}`} />
                 {(!collapsed || isMobile) && <span className="truncate">{item.label}</span>}
               </button>
             </React.Fragment>
@@ -554,7 +752,21 @@ export const AppShell: React.FC<AppShellProps> = ({
                               key={o.id}
                               type="button"
                               onClick={() => {
-                                onChangeModule(activeCompany?.usarBsc ? 'bsc' : 'strategy');
+                                const targetSubTab: BscSubTab = usarBsc ? 'map' : 'planning';
+                                setActiveBscSubTab(targetSubTab);
+                                try {
+                                  window.sessionStorage.setItem('bph_bsc_tab', targetSubTab);
+                                } catch {
+                                  // ignore storage errors
+                                }
+                                window.dispatchEvent(
+                                  new CustomEvent('bph:bsc-tab', { detail: targetSubTab })
+                                );
+                                if (onNavigateWithIntent) {
+                                  onNavigateWithIntent(buildObjectiveIntent(o.id, usarBsc, targetSubTab));
+                                } else {
+                                  onChangeModule(resolveObjectivesModule(usarBsc));
+                                }
                                 setSearchOpen(false);
                                 setSearchQuery('');
                               }}
@@ -573,7 +785,11 @@ export const AppShell: React.FC<AppShellProps> = ({
                               key={a.id}
                               type="button"
                               onClick={() => {
-                                onChangeModule('actions');
+                                if (onNavigateWithIntent) {
+                                  onNavigateWithIntent(buildActionIntent({ focusActionId: a.id }));
+                                } else {
+                                  onChangeModule('actions');
+                                }
                                 setSearchOpen(false);
                                 setSearchQuery('');
                               }}

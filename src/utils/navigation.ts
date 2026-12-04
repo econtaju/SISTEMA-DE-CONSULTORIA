@@ -17,6 +17,131 @@ export interface ResolvedNavigation {
   canonicalPath: string;
 }
 
+export type BscSubTab = 'planning' | 'map' | 'cascade';
+
+export interface NavigationIntent {
+  targetModule: NavModule;
+  focusObjectiveId?: number;
+  focusGoalId?: number;
+  createForObjectiveId?: number;
+  focusActionId?: number;
+  createForGoalId?: number;
+  subTab?: BscSubTab | string;
+}
+
+export interface ResolvedNavigationIntent {
+  navigation: ResolvedNavigation;
+  intent: NavigationIntent;
+}
+
+export interface SequentialCascadeNavStep {
+  id: 'okr-objectives' | 'metas-kr' | 'planos-5w2h' | 'okr-cascade-map';
+  label: string;
+  badge: string;
+  targetModule: 'bsc' | 'strategy' | 'goals' | 'actions';
+  subTab?: BscSubTab;
+}
+
+export function resolveObjectivesModule(usarBsc: boolean): 'bsc' | 'strategy' {
+  return usarBsc ? 'bsc' : 'strategy';
+}
+
+export function getSequentialCascadeItems(usarBsc: boolean): SequentialCascadeNavStep[] {
+  const objectivesModule = resolveObjectivesModule(usarBsc);
+  return [
+    {
+      id: 'okr-objectives',
+      label: 'Identidade & Objetivos',
+      badge: usarBsc ? '1 · BSC' : '1 · Obj',
+      targetModule: objectivesModule,
+      subTab: usarBsc ? 'map' : 'planning',
+    },
+    {
+      id: 'metas-kr',
+      label: 'Metas (KRs)',
+      badge: '2 · KR',
+      targetModule: 'goals',
+    },
+    {
+      id: 'planos-5w2h',
+      label: 'Planos de Ação (5W2H)',
+      badge: '3 · 5W2H',
+      targetModule: 'actions',
+    },
+    {
+      id: 'okr-cascade-map',
+      label: 'Mapa de Cascata OKR',
+      badge: 'Mapa',
+      targetModule: objectivesModule,
+      subTab: 'cascade',
+    },
+  ];
+}
+
+export function resolveNavigationIntent(
+  intent: NavigationIntent,
+  usarBsc: boolean
+): ResolvedNavigationIntent {
+  const navigation = resolveModuleNavigation(intent.targetModule, usarBsc);
+  let normalizedSubTab = intent.subTab;
+  if (navigation.module === 'strategy' && normalizedSubTab === 'map') {
+    normalizedSubTab = 'planning';
+  }
+  const resolvedIntent: NavigationIntent = {
+    ...intent,
+    targetModule: navigation.module,
+    ...(normalizedSubTab !== undefined ? { subTab: normalizedSubTab } : {}),
+  };
+  return {
+    navigation,
+    intent: resolvedIntent,
+  };
+}
+
+export function buildObjectiveIntent(
+  objectiveId: number,
+  usarBsc: boolean,
+  subTab?: BscSubTab
+): NavigationIntent {
+  return {
+    targetModule: resolveObjectivesModule(usarBsc),
+    focusObjectiveId: objectiveId,
+    ...(subTab ? { subTab } : {}),
+  };
+}
+
+export function buildGoalIntent(opts: {
+  focusGoalId?: number;
+  createForObjectiveId?: number;
+}): NavigationIntent {
+  return {
+    targetModule: 'goals',
+    ...opts,
+  };
+}
+
+export function buildActionIntent(opts: {
+  focusActionId?: number;
+  createForGoalId?: number;
+  createForObjectiveId?: number;
+}): NavigationIntent {
+  return {
+    targetModule: 'actions',
+    ...opts,
+  };
+}
+
+export function resolveParentItemNavigationTarget(
+  type: 'objective' | 'goal',
+  itemId: number,
+  usarBsc: boolean
+): NavigationIntent {
+  if (type === 'objective') {
+    return buildObjectiveIntent(itemId, usarBsc);
+  }
+  return buildGoalIntent({ focusGoalId: itemId });
+}
+
 export const MODULE_PATHS: Record<NavModule, string> = {
   portfolio: '/',
   companies: '/empresas',

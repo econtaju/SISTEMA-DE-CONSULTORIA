@@ -1,6 +1,7 @@
 import type {
   AggregationType,
   Goal,
+  GoalType,
   Indicator,
   IndicatorDirection,
   MonthlyEntry,
@@ -407,5 +408,20 @@ export function getGoalStatusLabel(status: Goal['status']): string {
       return 'Em atenção';
     case 'em_atraso':
       return 'Em atraso';
+  }
+}
+
+export function getGoalTypeLabel(goalType: GoalType): string {
+  switch (goalType) {
+    case 'increase':
+      return 'Aumentar (adição)';
+    case 'decrease':
+      return 'Diminuir (redução)';
+    case 'task_indicator':
+      return 'Indicador de tarefa';
+    case 'target_percent':
+      return 'Porcentagem específica';
+    case 'target_range':
+      return 'Faixa ideal';
   }
 }

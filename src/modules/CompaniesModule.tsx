@@ -13,6 +13,7 @@ import {
   ScanSearch,
   Search,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type { Company, NavModule, ReusableTemplate } from '../types';
 import { apiFetch } from '../services/api';
@@ -21,6 +22,7 @@ import { SearchableSelect } from '../components/ui/SearchableSelect';
 import { useToast } from '../components/ui/Toast';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ClientAccessModal } from '../components/dashboard/ClientAccessModal';
+import { CompanyResponsiblesModal } from '../components/CompanyResponsiblesModal';
 
 export type CompanyModalIntent =
   | { mode: 'create' }
@@ -121,6 +123,7 @@ export const CompaniesModule: React.FC<CompaniesModuleProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<Company | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [clientAccessCompany, setClientAccessCompany] = useState<Company | null>(null);
+  const [responsiblesCompany, setResponsiblesCompany] = useState<Company | null>(null);
 
   const loadList = async () => {
     try {
@@ -484,6 +487,17 @@ export const CompaniesModule: React.FC<CompaniesModuleProps> = ({
                         className="p-1.5 rounded-lg text-slate-500 hover:text-[#B6881D] dark:hover:text-[#E5C158] hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                       >
                         <KeyRound className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {!c.archivedAt && (
+                      <button
+                        type="button"
+                        onClick={() => setResponsiblesCompany(c)}
+                        aria-label={`Responsáveis de ${c.tradeName}`}
+                        title="Gerenciar responsáveis da empresa (OKRs e Ações)"
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <Users className="w-3.5 h-3.5" />
                       </button>
                     )}
                     <button
@@ -1044,6 +1058,15 @@ export const CompaniesModule: React.FC<CompaniesModuleProps> = ({
           companyId={clientAccessCompany.id}
           companyName={clientAccessCompany.tradeName}
           onClose={() => setClientAccessCompany(null)}
+        />
+      )}
+
+      {responsiblesCompany && (
+        <CompanyResponsiblesModal
+          open={Boolean(responsiblesCompany)}
+          companyId={responsiblesCompany.id}
+          companyName={responsiblesCompany.tradeName}
+          onClose={() => setResponsiblesCompany(null)}
         />
       )}
     </div>

@@ -31,7 +31,14 @@ import {
   mapCompanyTaxRegimeToKey,
   mapTaxRegimeKeyToLabel,
 } from '../src/utils/initialAnalysisEngine.ts';
-import type { InitialAnalysisInput, MindMapEdge, MindMapNode, NavModule } from '../src/types.ts';
+import type {
+  ActionPlan,
+  Goal,
+  InitialAnalysisInput,
+  MindMapEdge,
+  MindMapNode,
+  NavModule,
+} from '../src/types.ts';
 import {
   parseAndNormalizeMindMapImport,
   type MindMapLlmContextPayload,
@@ -48,6 +55,9 @@ import {
   snapshotIndicatorBaseline,
 } from './phase3Routes.ts';
 import { backupRouter } from './backupRoutes.ts';
+import { okrRouter } from './okrRoutes.ts';
+import { recomputeOkrCascadeForCompany, resolveGoalObjectiveId } from './okrCascadeService.ts';
+import { computeKeyResultProgress } from '../src/utils/okrCascadeEngine.ts';
 import {
   accessControlAdminRouter,
   accessControlPublicRouter,
@@ -58,7 +68,7 @@ import {
   isEmailApprovedForAccess,
   recordAccessEventAndNotify,
 } from './notificationService.ts';
-import { dataAdapter } from './dal/index.ts';
+import { dataAdapter, type QueryExecutor } from './dal/index.ts';
 import { asyncHandler } from './dal/asyncHandler.ts';
 import { env } from './env.ts';
 
@@ -470,6 +480,9 @@ apiRouter.use(clientDashboardAdminRouter);
 
 // Consultant routes for Phase 3 workflow connections (auto-agenda, meeting->report, diagnostic suggestions)
 apiRouter.use(phase3Router);
+
+// Consultant routes for Company Responsibles & OKR Cascade
+apiRouter.use(okrRouter);
 
 // Master-only routes for Phase 4 backups & production readiness
 apiRouter.use(requireMasterAdmin, backupRouter);
@@ -1415,7 +1428,8 @@ apiRouter.put(
       ]
     );
 
-    // Keep linked active Goals synchronized with Indicator target (single source of truth)
+    // Keep linked active metric Goals synchronized with Indicator target (single source of truth)
+    // Never overwrite activity-driven goals
     if (d.targetValue !== undefined && d.targetValue !== null && Number.isFinite(d.targetValue)) {
       const linkedGoals = await dataAdapter.queryAll<{
         id: number;
@@ -1425,9 +1439,12 @@ apiRouter.put(
         range_min: number | null;
         range_max: number | null;
         direction: 'higher_better' | 'lower_better' | 'target_range';
+        progress_source: string | null;
       }>(
-        `SELECT id, initial_value, current_value, target_value, range_min, range_max, direction
-         FROM goals WHERE company_id = ? AND indicator_id = ? AND archived_at IS NULL`,
+        `SELECT id, initial_value, current_value, target_value, range_min, range_max, direction, progress_source
+         FROM goals
+         WHERE company_id = ? AND indicator_id = ? AND archived_at IS NULL
+           AND (progress_source IS NULL OR progress_source != 'activities')`,
         [companyId, indicatorId]
       );
 
@@ -1463,6 +1480,8 @@ apiRouter.put(
     }
 
     await recalculateCompanyFormulas(companyId);
+    await syncCompanyGoalsFromEntries(companyId);
+    await recomputeOkrCascadeForCompany(companyId);
     await logAudit(
       req.user!.id,
       companyId,
@@ -1633,6 +1652,7 @@ apiRouter.post(
       await recalculateCompanyFormulas(companyId, Array.from(affectedYears));
       // Also sync goals linked to indicators with latest month value
       await syncCompanyGoalsFromEntries(companyId);
+      await recomputeOkrCascadeForCompany(companyId);
       await logAudit(
         req.user!.id,
         companyId,
@@ -1709,9 +1729,10 @@ apiRouter.get(
 
 async function recomputeGoalSummary(
   goalId: number,
-  companyId: number
+  companyId: number,
+  executor: QueryExecutor = dataAdapter
 ): Promise<{ currentValue: number | null; status: string } | null> {
-  const g = await dataAdapter.queryOne<{
+  const g = await executor.queryOne<{
     id: number;
     indicator_id: number | null;
     initial_value: number;
@@ -1722,10 +1743,19 @@ async function recomputeGoalSummary(
     start_date: string;
     tracking_mode: string;
     direction: 'higher_better' | 'lower_better' | 'target_range';
+    progress_source?: string | null;
+    status?: string;
   }>(`SELECT * FROM goals WHERE id = ? AND company_id = ?`, [goalId, companyId]);
   if (!g) return null;
 
-  const manualRows = await dataAdapter.queryAll<{ year: number; month: number; value: number }>(
+  if ((g.progress_source || 'metric') === 'activities') {
+    return {
+      currentValue: g.current_value === null ? null : Number(g.current_value),
+      status: String(g.status || 'no_prazo'),
+    };
+  }
+
+  const manualRows = await executor.queryAll<{ year: number; month: number; value: number }>(
     `SELECT year, month, value FROM goal_monthly_progress
      WHERE goal_id = ? AND company_id = ? AND value IS NOT NULL
      ORDER BY year ASC, month ASC`,
@@ -1735,7 +1765,7 @@ async function recomputeGoalSummary(
   const merged = new Map<string, { year: number; month: number; value: number }>();
 
   if (g.indicator_id) {
-    const indRows = await dataAdapter.queryAll<{ year: number; month: number; value: number }>(
+    const indRows = await executor.queryAll<{ year: number; month: number; value: number }>(
       `SELECT year, month, value FROM monthly_entries
        WHERE company_id = ? AND indicator_id = ? AND value IS NOT NULL
        ORDER BY year ASC, month ASC`,
@@ -1801,7 +1831,7 @@ async function recomputeGoalSummary(
     direction: g.direction,
   });
 
-  await dataAdapter.execute(
+  await executor.execute(
     `UPDATE goals SET current_value = ?, status = ?, updated_at = datetime('now') WHERE id = ? AND company_id = ?`,
     [computedCurrent, prog.status, goalId, companyId]
   );
@@ -1811,7 +1841,10 @@ async function recomputeGoalSummary(
 
 async function syncCompanyGoalsFromEntries(companyId: number): Promise<void> {
   const goals = await dataAdapter.queryAll<{ id: number }>(
-    `SELECT id FROM goals WHERE company_id = ? AND archived_at IS NULL AND indicator_id IS NOT NULL`,
+    `SELECT id FROM goals
+     WHERE company_id = ? AND archived_at IS NULL
+       AND indicator_id IS NOT NULL
+       AND (progress_source IS NULL OR progress_source != 'activities')`,
     [companyId]
   );
 
@@ -3110,6 +3143,13 @@ apiRouter.post(
       [JSON.stringify(nodes), mapId]
     );
 
+    if (targetType === 'goal' && indicatorId) {
+      await syncCompanyGoalsFromEntries(companyId);
+    }
+    if (['objective', 'initiative', 'goal', 'action_plan'].includes(targetType)) {
+      await recomputeOkrCascadeForCompany(companyId);
+    }
+
     await logAudit(
       req.user!.id,
       companyId,
@@ -3512,6 +3552,11 @@ apiRouter.post(
       createdActionIds.push(Number(r.lastInsertRowid));
     }
 
+    if (createdGoalIds.length > 0) {
+      await syncCompanyGoalsFromEntries(companyId);
+    }
+    await recomputeOkrCascadeForCompany(companyId);
+
     await logAudit(
       req.user!.id,
       companyId,
@@ -3542,11 +3587,13 @@ function mapObjectiveRow(r: Record<string, unknown>) {
     department: r.department || 'Diretoria',
     justification: r.justification || '',
     ownerName: r.owner_name || '',
+    responsibleId: r.responsible_id != null ? Number(r.responsible_id) : null,
     startDate: r.start_date || '',
     dueDate: r.due_date || '',
     priority: r.priority || 'alta',
     status: r.status || 'em_andamento',
     weight: r.weight ?? 1,
+    progressPercent: Number(r.progress_percent ?? 0),
     diagnosticId: r.diagnostic_id ?? null,
     mindMapNodeId: r.mind_map_node_id ?? null,
     parentObjectiveId: r.parent_objective_id ?? null,
@@ -3576,6 +3623,83 @@ apiRouter.get(
   })
 );
 
+function normalizeGoalTypeConfig(input: {
+  goalType?: Goal['goalType'];
+  direction?: 'higher_better' | 'lower_better' | 'target_range';
+  progressSource?: 'metric' | 'activities';
+  targetValue?: number;
+  targetPercent?: number | null;
+  targetTaskCount?: number | null;
+  targetActionId?: number | null;
+  allowMetricTargetPercent?: boolean;
+}) {
+  const goalType = input.goalType ?? null;
+  let direction: 'higher_better' | 'lower_better' | 'target_range' = input.direction ?? 'higher_better';
+  let progressSource: 'metric' | 'activities' = input.progressSource ?? 'metric';
+  let targetValue = input.targetValue ?? 100;
+  let targetPercent =
+    input.targetPercent != null && input.targetPercent > 0
+      ? Math.min(100, input.targetPercent)
+      : null;
+  let targetTaskCount =
+    input.targetTaskCount != null && input.targetTaskCount > 0
+      ? Math.round(input.targetTaskCount)
+      : null;
+  let targetActionId =
+    input.targetActionId != null && input.targetActionId > 0
+      ? Math.round(input.targetActionId)
+      : null;
+
+  if (goalType === 'increase') {
+    direction = 'higher_better';
+    progressSource = 'metric';
+    targetPercent = null;
+    targetTaskCount = null;
+    targetActionId = null;
+  } else if (goalType === 'decrease') {
+    direction = 'lower_better';
+    progressSource = 'metric';
+    targetPercent = null;
+    targetTaskCount = null;
+    targetActionId = null;
+  } else if (goalType === 'target_range') {
+    direction = 'target_range';
+    progressSource = 'metric';
+    targetPercent = null;
+    targetTaskCount = null;
+    targetActionId = null;
+  } else if (goalType === 'task_indicator') {
+    progressSource = 'activities';
+    targetPercent = null;
+    if (input.targetValue === undefined || input.targetValue <= 0) {
+      targetValue = targetTaskCount ?? 100;
+    }
+  } else if (goalType === 'target_percent') {
+    direction = 'higher_better';
+    targetTaskCount = null;
+    targetActionId = null;
+    progressSource = input.allowMetricTargetPercent ? 'metric' : 'activities';
+    const rawPct =
+      targetPercent != null && targetPercent > 0
+        ? targetPercent
+        : input.targetValue != null && input.targetValue > 0
+          ? Math.min(100, input.targetValue)
+          : 100;
+    targetPercent = Math.max(1, Math.min(100, rawPct));
+    targetValue = targetPercent;
+  }
+
+  return {
+    goalType,
+    direction,
+    progressSource,
+    targetValue,
+    targetPercent,
+    targetTaskCount,
+    targetActionId,
+  };
+}
+
 const objectiveSchema = z.object({
   name: z.string().min(2, 'Informe o nome do objetivo estratégico.'),
   description: z.string().optional().default(''),
@@ -3583,6 +3707,7 @@ const objectiveSchema = z.object({
   department: z.string().optional().default('Diretoria'),
   justification: z.string().optional().default(''),
   ownerName: z.string().optional().default(''),
+  responsibleId: z.number().int().positive().nullable().optional().default(null),
   startDate: z.string().optional().default(''),
   dueDate: z.string().optional().default(''),
   priority: z.enum(['critica', 'alta', 'media', 'baixa']).optional().default('alta'),
@@ -3599,9 +3724,18 @@ const objectiveSchema = z.object({
       name: z.string().min(2),
       indicatorId: z.number().int().positive().nullable().optional(),
       initialValue: z.number().optional().default(0),
-      targetValue: z.number(),
+      targetValue: z.number().optional().default(100),
       direction: z.enum(['higher_better', 'lower_better', 'target_range']).optional().default('higher_better'),
       dueDate: z.string().optional().default(''),
+      trackingMode: z.enum(['cumulative', 'snapshot', 'average']).optional().default('snapshot'),
+      progressSource: z.enum(['metric', 'activities']).optional(),
+      goalType: z
+        .enum(['increase', 'decrease', 'task_indicator', 'target_percent', 'target_range'])
+        .nullable()
+        .optional(),
+      targetPercent: z.number().finite().min(0).max(100).nullable().optional(),
+      targetTaskCount: z.number().int().min(0).nullable().optional(),
+      targetActionId: z.number().int().positive().nullable().optional(),
     })
     .optional(),
   createActionTitle: z.string().optional(),
@@ -3622,9 +3756,9 @@ apiRouter.post(
     const r = await dataAdapter.execute(
       `INSERT INTO strategic_objectives (
         company_id, name, description, perspective, department, justification,
-        owner_name, start_date, due_date, priority, status, weight,
+        owner_name, responsible_id, start_date, due_date, priority, status, weight,
         diagnostic_id, mind_map_node_id, parent_objective_id, initiatives_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         companyId,
         d.name.trim(),
@@ -3633,6 +3767,7 @@ apiRouter.post(
         d.department,
         d.justification,
         d.ownerName,
+        d.responsibleId,
         d.startDate || new Date().toISOString().slice(0, 10),
         d.dueDate || `${new Date().getFullYear()}-12-31`,
         d.priority,
@@ -3657,32 +3792,63 @@ apiRouter.post(
 
     let createdGoalId: number | null = null;
     if (d.createGoal) {
+      const cg = d.createGoal;
+      const normalized = normalizeGoalTypeConfig({
+        goalType: cg.goalType ?? null,
+        direction: cg.direction,
+        progressSource: cg.progressSource,
+        targetValue: cg.targetValue,
+        targetPercent: cg.targetPercent ?? null,
+        targetTaskCount: cg.targetTaskCount ?? null,
+        targetActionId: cg.targetActionId ?? null,
+        allowMetricTargetPercent: cg.progressSource === 'metric' && cg.indicatorId != null,
+      });
+      const initialCurrent =
+        normalized.progressSource === 'activities' ? 0 : cg.initialValue;
+      const initialProg =
+        normalized.progressSource === 'activities'
+          ? { status: 'no_prazo' as const }
+          : calculateGoalProgress({
+              initialValue: cg.initialValue,
+              currentValue: initialCurrent,
+              targetValue: normalized.targetValue,
+              direction: normalized.direction,
+            });
       const gr = await dataAdapter.execute(
         `INSERT INTO goals (
           company_id, name, objective_id, indicator_id, initial_value, current_value,
-          target_value, start_date, due_date, owner_name, priority, direction, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'no_prazo')`,
+          target_value, start_date, due_date, tracking_mode, owner_name, priority, direction, status,
+          progress_source, goal_type, target_percent, target_task_count, target_action_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           companyId,
-          d.createGoal.name.trim(),
+          cg.name.trim(),
           objectiveId,
-          d.createGoal.indicatorId ?? null,
-          d.createGoal.initialValue,
-          d.createGoal.initialValue,
-          d.createGoal.targetValue,
+          cg.indicatorId ?? null,
+          cg.initialValue,
+          initialCurrent,
+          normalized.targetValue,
           d.startDate || new Date().toISOString().slice(0, 10),
-          d.createGoal.dueDate || d.dueDate || `${new Date().getFullYear()}-12-31`,
+          cg.dueDate || d.dueDate || `${new Date().getFullYear()}-12-31`,
+          cg.trackingMode,
           d.ownerName,
           d.priority,
-          d.createGoal.direction,
+          normalized.direction,
+          initialProg.status,
+          normalized.progressSource,
+          normalized.goalType,
+          normalized.targetPercent,
+          normalized.targetTaskCount,
+          normalized.targetActionId,
         ]
       );
       createdGoalId = Number(gr.lastInsertRowid);
-      if (d.createGoal.indicatorId) {
+      if (cg.indicatorId && normalized.progressSource !== 'activities') {
         await dataAdapter.execute(
           `UPDATE indicators SET target_value = ? WHERE id = ? AND company_id = ?`,
-          [d.createGoal.targetValue, d.createGoal.indicatorId, companyId]
+          [normalized.targetValue, cg.indicatorId, companyId]
         );
+        await recomputeGoalSummary(createdGoalId, companyId);
       }
     }
 
@@ -3732,6 +3898,7 @@ apiRouter.post(
       }
     }
 
+    await recomputeOkrCascadeForCompany(companyId);
     await logAudit(
       req.user!.id,
       companyId,
@@ -3762,6 +3929,9 @@ apiRouter.put(
       res.status(404).json({ error: 'Objetivo não encontrado.' });
       return;
     }
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasField = (k: string) => Object.prototype.hasOwnProperty.call(rawBody, k);
+
     const parsed = objectiveSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
@@ -3771,29 +3941,35 @@ apiRouter.put(
     await dataAdapter.execute(
       `UPDATE strategic_objectives SET
         name = ?, description = ?, perspective = ?, department = ?, justification = ?,
-        owner_name = ?, start_date = ?, due_date = ?, priority = ?, status = ?, weight = ?,
+        owner_name = ?, responsible_id = ?, start_date = ?, due_date = ?, priority = ?, status = ?, weight = ?,
         parent_objective_id = ?, initiatives_json = ?
        WHERE id = ? AND company_id = ?`,
       [
-        d.name ?? (current.name as string),
-        d.description ?? (current.description as string),
-        d.perspective ?? (current.perspective as string),
-        d.department ?? (current.department as string),
-        d.justification ?? (current.justification as string),
-        d.ownerName ?? (current.owner_name as string),
-        d.startDate ?? (current.start_date as string),
-        d.dueDate ?? (current.due_date as string),
-        d.priority ?? (current.priority as string),
-        d.status ?? (current.status as string),
-        d.weight ?? Number(current.weight),
-        d.parentObjectiveId !== undefined ? d.parentObjectiveId : (current.parent_objective_id as number | null),
-        d.initiatives ? JSON.stringify(d.initiatives) : (current.initiatives_json as string),
+        hasField('name') && d.name !== undefined ? d.name : (current.name as string),
+        hasField('description') && d.description !== undefined ? d.description : (current.description as string),
+        hasField('perspective') && d.perspective !== undefined ? d.perspective : (current.perspective as string),
+        hasField('department') && d.department !== undefined ? d.department : (current.department as string),
+        hasField('justification') && d.justification !== undefined ? d.justification : (current.justification as string),
+        hasField('ownerName') && d.ownerName !== undefined ? d.ownerName : (current.owner_name as string),
+        hasField('responsibleId') && d.responsibleId !== undefined ? d.responsibleId : (current.responsible_id as number | null),
+        hasField('startDate') && d.startDate !== undefined ? d.startDate : (current.start_date as string),
+        hasField('dueDate') && d.dueDate !== undefined ? d.dueDate : (current.due_date as string),
+        hasField('priority') && d.priority !== undefined ? d.priority : (current.priority as string),
+        hasField('status') && d.status !== undefined ? d.status : (current.status as string),
+        hasField('weight') && d.weight !== undefined ? d.weight : Number(current.weight),
+        hasField('parentObjectiveId') && d.parentObjectiveId !== undefined
+          ? d.parentObjectiveId
+          : (current.parent_objective_id as number | null),
+        hasField('initiatives') && d.initiatives !== undefined
+          ? JSON.stringify(d.initiatives)
+          : (current.initiatives_json as string),
         id,
         companyId,
       ]
     );
+    await recomputeOkrCascadeForCompany(companyId);
 
-    if (d.linkedIndicatorIds) {
+    if (hasField('linkedIndicatorIds') && d.linkedIndicatorIds) {
       await dataAdapter.execute(
         `UPDATE indicators SET objective_id = NULL WHERE objective_id = ? AND company_id = ?`,
         [id, companyId]
@@ -3824,6 +4000,7 @@ apiRouter.delete(
       `UPDATE strategic_objectives SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
       [Number(req.params.id), companyId]
     );
+    await recomputeOkrCascadeForCompany(companyId);
     res.json({ ok: true });
   })
 );
@@ -3873,7 +4050,10 @@ apiRouter.delete(
 // =============================
 // GOALS & HISTORY
 // =============================
-function mapGoalRow(r: Record<string, unknown>) {
+function mapGoalRow(
+  r: Record<string, unknown>,
+  linkedActionsSummary?: Goal['linkedActionsSummary']
+) {
   return {
     id: r.id,
     companyId: r.company_id,
@@ -3891,9 +4071,16 @@ function mapGoalRow(r: Record<string, unknown>) {
     monthlyTargets: safeJson<Record<string, number>>(r.monthly_targets_json, {}),
     trackingMode: (r.tracking_mode as string) || 'snapshot',
     ownerName: r.owner_name || '',
+    responsibleId: r.responsible_id != null ? Number(r.responsible_id) : null,
     priority: r.priority || 'alta',
     direction: r.direction || 'higher_better',
     status: r.status || 'no_prazo',
+    progressSource: (r.progress_source as string) || 'metric',
+    goalType: (r.goal_type as Goal['goalType']) ?? null,
+    targetPercent: r.target_percent != null ? Number(r.target_percent) : null,
+    targetTaskCount: r.target_task_count != null ? Number(r.target_task_count) : null,
+    targetActionId: r.target_action_id != null ? Number(r.target_action_id) : null,
+    ...(linkedActionsSummary ? { linkedActionsSummary } : {}),
     notes: r.notes || '',
     updatedAt: r.updated_at,
   };
@@ -3919,7 +4106,7 @@ apiRouter.get(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const [rows, history, progressRows] = await Promise.all([
+    const [rows, history, progressRows, actionRows] = await Promise.all([
       dataAdapter.queryAll<Record<string, unknown>>(
         `SELECT * FROM goals WHERE company_id = ? AND archived_at IS NULL ORDER BY id DESC`,
         [companyId]
@@ -3932,9 +4119,50 @@ apiRouter.get(
         `SELECT * FROM goal_monthly_progress WHERE company_id = ? ORDER BY year ASC, month ASC`,
         [companyId]
       ),
+      dataAdapter.queryAll<Record<string, unknown>>(
+        `SELECT id, objective_id, goal_id, status, completion_percent
+         FROM action_plans
+         WHERE company_id = ? AND archived_at IS NULL`,
+        [companyId]
+      ),
     ]);
+
+    const actions: ActionPlan[] = actionRows.map((a) => ({
+      id: Number(a.id),
+      companyId,
+      title: '',
+      what: '',
+      why: '',
+      whereText: '',
+      whenDate: '',
+      who: '',
+      how: '',
+      howMuch: 0,
+      objectiveId: a.objective_id != null ? Number(a.objective_id) : null,
+      indicatorId: null,
+      goalId: a.goal_id != null ? Number(a.goal_id) : null,
+      diagnosticId: null,
+      meetingId: null,
+      priority: 'media',
+      startDate: '',
+      dueDate: '',
+      completionPercent: Number(a.completion_percent ?? 0),
+      checklist: [],
+      attachments: [],
+      notes: '',
+      status: (a.status as ActionPlan['status']) || 'todo',
+      createdAt: '',
+      updatedAt: '',
+    }));
+
+    const goals = rows.map((r) => {
+      const mapped = mapGoalRow(r) as Goal;
+      const summary = computeKeyResultProgress(mapped, actions);
+      return mapGoalRow(r, summary.linkedActionsSummary);
+    });
+
     res.json({
-      goals: rows.map(mapGoalRow),
+      goals,
       history,
       progress: progressRows.map(mapGoalProgressRow),
     });
@@ -3947,7 +4175,7 @@ const goalSchema = z.object({
   indicatorId: z.number().int().positive().nullable().optional().default(null),
   initialValue: z.number().finite().default(0),
   currentValue: z.number().finite().nullable().optional().default(null),
-  targetValue: z.number().finite(),
+  targetValue: z.number().finite().optional(),
   rangeMin: z.number().finite().nullable().optional().default(null),
   rangeMax: z.number().finite().nullable().optional().default(null),
   tolerancePercent: z.number().min(0).max(100).optional().default(10),
@@ -3956,8 +4184,17 @@ const goalSchema = z.object({
   monthlyTargets: z.record(z.string(), z.number().finite()).optional().default({}),
   trackingMode: z.enum(['cumulative', 'snapshot', 'average']).optional().default('snapshot'),
   ownerName: z.string().optional().default(''),
+  responsibleId: z.number().int().positive().nullable().optional().default(null),
   priority: z.enum(['critica', 'alta', 'media', 'baixa']).optional().default('alta'),
   direction: z.enum(['higher_better', 'lower_better', 'target_range']).optional().default('higher_better'),
+  progressSource: z.enum(['metric', 'activities']).optional().default('metric'),
+  goalType: z
+    .enum(['increase', 'decrease', 'task_indicator', 'target_percent', 'target_range'])
+    .nullable()
+    .optional(),
+  targetPercent: z.number().finite().min(0).max(100).nullable().optional(),
+  targetTaskCount: z.number().int().min(0).nullable().optional(),
+  targetActionId: z.number().int().positive().nullable().optional(),
   notes: z.string().optional().default(''),
   changeReason: z.string().optional().default(''),
 });
@@ -3975,34 +4212,70 @@ apiRouter.post(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasField = (k: string) => Object.prototype.hasOwnProperty.call(rawBody, k);
+
     const parsed = goalSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
       return;
     }
     const d = parsed.data;
-    const prog = calculateGoalProgress({
-      initialValue: d.initialValue,
-      currentValue: d.currentValue ?? d.initialValue,
-      targetValue: d.targetValue,
-      rangeMin: d.rangeMin,
-      rangeMax: d.rangeMax,
+    const normalized = normalizeGoalTypeConfig({
+      goalType: d.goalType ?? null,
       direction: d.direction,
+      progressSource: hasField('progressSource') ? d.progressSource : undefined,
+      targetValue: d.targetValue,
+      targetPercent: d.targetPercent ?? null,
+      targetTaskCount: d.targetTaskCount ?? null,
+      targetActionId: d.targetActionId ?? null,
+      allowMetricTargetPercent:
+        hasField('progressSource') && d.progressSource === 'metric' && d.indicatorId != null,
     });
+
+    if (
+      normalized.progressSource !== 'activities' &&
+      d.targetValue === undefined &&
+      normalized.goalType !== 'target_percent'
+    ) {
+      res.status(400).json({ error: 'Informe o valor alvo da meta.' });
+      return;
+    }
+
+    const initialCurrent =
+      normalized.progressSource === 'activities'
+        ? (d.currentValue ?? 0)
+        : hasField('currentValue') && d.currentValue === null
+          ? null
+          : (d.currentValue ?? d.initialValue);
+
+    const prog =
+      normalized.progressSource === 'activities'
+        ? { status: 'no_prazo' as const }
+        : calculateGoalProgress({
+            initialValue: d.initialValue,
+            currentValue: initialCurrent,
+            targetValue: normalized.targetValue,
+            rangeMin: d.rangeMin,
+            rangeMax: d.rangeMax,
+            direction: normalized.direction,
+          });
+
     const r = await dataAdapter.execute(
       `INSERT INTO goals (
         company_id, name, objective_id, indicator_id, initial_value, current_value,
         target_value, range_min, range_max, tolerance_percent, start_date, due_date,
-        monthly_targets_json, tracking_mode, owner_name, priority, direction, status, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        monthly_targets_json, tracking_mode, owner_name, responsible_id, priority, direction, status,
+        progress_source, goal_type, target_percent, target_task_count, target_action_id, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         companyId,
         d.name.trim(),
         d.objectiveId,
         d.indicatorId,
         d.initialValue,
-        d.currentValue ?? d.initialValue,
-        d.targetValue,
+        initialCurrent,
+        normalized.targetValue,
         d.rangeMin,
         d.rangeMax,
         d.tolerancePercent,
@@ -4011,20 +4284,27 @@ apiRouter.post(
         JSON.stringify(d.monthlyTargets),
         d.trackingMode,
         d.ownerName.trim(),
+        d.responsibleId,
         d.priority,
-        d.direction,
+        normalized.direction,
         prog.status,
+        normalized.progressSource,
+        normalized.goalType,
+        normalized.targetPercent,
+        normalized.targetTaskCount,
+        normalized.targetActionId,
         d.notes.trim(),
       ]
     );
     const newGoalId = Number(r.lastInsertRowid);
-    if (d.indicatorId) {
+    if (d.indicatorId && normalized.progressSource !== 'activities') {
       await dataAdapter.execute(
         `UPDATE indicators SET target_value = ? WHERE id = ? AND company_id = ?`,
-        [d.targetValue, d.indicatorId, companyId]
+        [normalized.targetValue, d.indicatorId, companyId]
       );
       await recomputeGoalSummary(newGoalId, companyId);
     }
+    await recomputeOkrCascadeForCompany(companyId);
     await logAudit(req.user!.id, companyId, 'CREATE', 'goal', `Meta criada: ${d.name}`);
     const row = (await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM goals WHERE id = ?`,
@@ -4053,20 +4333,139 @@ apiRouter.put(
       res.status(404).json({ error: 'Meta não encontrada.' });
       return;
     }
+
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasField = (k: string) => Object.prototype.hasOwnProperty.call(rawBody, k);
+
     const parsed = goalSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
       return;
     }
     const d = parsed.data;
-    const nextTarget = d.targetValue ?? Number(current.target_value);
-    const nextCurrent = d.currentValue !== undefined ? d.currentValue : (current.current_value as number | null);
-    const nextInit = d.initialValue ?? Number(current.initial_value);
-    const nextDir = (d.direction ?? current.direction) as 'higher_better' | 'lower_better' | 'target_range';
-    const nextMin = d.rangeMin !== undefined ? d.rangeMin : (current.range_min as number | null);
-    const nextMax = d.rangeMax !== undefined ? d.rangeMax : (current.range_max as number | null);
 
-    if (nextTarget !== Number(current.target_value) || nextCurrent !== current.current_value) {
+    const nextName =
+      hasField('name') && d.name !== undefined ? d.name.trim() : String(current.name);
+    const prevObjectiveId =
+      current.objective_id != null ? Number(current.objective_id) : null;
+    const nextObjectiveId =
+      hasField('objectiveId') && d.objectiveId !== undefined ? d.objectiveId : prevObjectiveId;
+    const prevIndicatorId =
+      current.indicator_id != null ? Number(current.indicator_id) : null;
+    const nextIndicatorId =
+      hasField('indicatorId') && d.indicatorId !== undefined ? d.indicatorId : prevIndicatorId;
+    const nextInit =
+      hasField('initialValue') && d.initialValue !== undefined
+        ? d.initialValue
+        : Number(current.initial_value ?? 0);
+    const prevCurrent =
+      current.current_value === null || current.current_value === undefined
+        ? null
+        : Number(current.current_value);
+    const nextCurrent =
+      hasField('currentValue') && d.currentValue !== undefined ? d.currentValue : prevCurrent;
+    const rawTarget =
+      hasField('targetValue') && d.targetValue !== undefined
+        ? d.targetValue
+        : Number(current.target_value ?? 0);
+    const nextMin =
+      hasField('rangeMin') && d.rangeMin !== undefined
+        ? d.rangeMin
+        : (current.range_min != null ? Number(current.range_min) : null);
+    const nextMax =
+      hasField('rangeMax') && d.rangeMax !== undefined
+        ? d.rangeMax
+        : (current.range_max != null ? Number(current.range_max) : null);
+    const nextTolerance =
+      hasField('tolerancePercent') && d.tolerancePercent !== undefined
+        ? d.tolerancePercent
+        : Number(current.tolerance_percent ?? 10);
+    const nextStartDate =
+      hasField('startDate') && d.startDate !== undefined
+        ? d.startDate
+        : String(current.start_date || '');
+    const nextDueDate =
+      hasField('dueDate') && d.dueDate !== undefined
+        ? d.dueDate
+        : String(current.due_date || '');
+    const nextMonthlyTargetsJson =
+      hasField('monthlyTargets') && d.monthlyTargets !== undefined
+        ? JSON.stringify(d.monthlyTargets)
+        : String(current.monthly_targets_json || '{}');
+    const nextTrackingMode =
+      hasField('trackingMode') && d.trackingMode !== undefined
+        ? d.trackingMode
+        : String(current.tracking_mode || 'snapshot');
+    const nextOwnerName =
+      hasField('ownerName') && d.ownerName !== undefined
+        ? d.ownerName.trim()
+        : String(current.owner_name || '');
+    const nextResponsibleId =
+      hasField('responsibleId') && d.responsibleId !== undefined
+        ? d.responsibleId
+        : (current.responsible_id != null ? Number(current.responsible_id) : null);
+    const nextPriority =
+      hasField('priority') && d.priority !== undefined
+        ? d.priority
+        : String(current.priority || 'alta');
+    const rawDir = (
+      hasField('direction') && d.direction !== undefined
+        ? d.direction
+        : String(current.direction || 'higher_better')
+    ) as 'higher_better' | 'lower_better' | 'target_range';
+    const rawProgressSource = (
+      hasField('progressSource') && d.progressSource !== undefined
+        ? d.progressSource
+        : String(current.progress_source || 'metric')
+    ) as 'metric' | 'activities';
+    const rawGoalType: Goal['goalType'] =
+      hasField('goalType') && d.goalType !== undefined
+        ? d.goalType
+        : ((current.goal_type as Goal['goalType']) ?? null);
+    const rawTargetPercent =
+      hasField('targetPercent') && d.targetPercent !== undefined
+        ? d.targetPercent
+        : hasField('targetValue') && d.targetValue !== undefined && rawGoalType === 'target_percent'
+          ? d.targetValue > 0
+            ? Math.min(100, d.targetValue)
+            : null
+          : current.target_percent != null
+            ? Number(current.target_percent)
+            : null;
+    const rawTargetTaskCount =
+      hasField('targetTaskCount') && d.targetTaskCount !== undefined
+        ? d.targetTaskCount
+        : current.target_task_count != null
+          ? Number(current.target_task_count)
+          : null;
+    const rawTargetActionId =
+      hasField('targetActionId') && d.targetActionId !== undefined
+        ? d.targetActionId
+        : current.target_action_id != null
+          ? Number(current.target_action_id)
+          : null;
+    const nextNotes =
+      hasField('notes') && d.notes !== undefined ? d.notes.trim() : String(current.notes || '');
+
+    const allowMetricTargetPercent =
+      rawProgressSource === 'metric' &&
+      nextIndicatorId != null &&
+      (!hasField('goalType') ||
+        d.goalType === current.goal_type ||
+        (hasField('progressSource') && d.progressSource === 'metric'));
+
+    const normalized = normalizeGoalTypeConfig({
+      goalType: rawGoalType,
+      direction: rawDir,
+      progressSource: rawProgressSource,
+      targetValue: rawTarget,
+      targetPercent: rawTargetPercent,
+      targetTaskCount: rawTargetTaskCount,
+      targetActionId: rawTargetActionId,
+      allowMetricTargetPercent,
+    });
+
+    if (normalized.targetValue !== Number(current.target_value) || nextCurrent !== prevCurrent) {
       await dataAdapter.execute(
         `INSERT INTO goal_history (goal_id, company_id, previous_target, new_target, previous_current, new_current, reason)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -4074,66 +4473,98 @@ apiRouter.put(
           id,
           companyId,
           Number(current.target_value),
-          nextTarget,
-          (current.current_value as number | null) ?? null,
+          normalized.targetValue,
+          prevCurrent,
           nextCurrent ?? null,
-          d.changeReason || 'Atualização de acompanhamento da meta',
+          (hasField('changeReason') && d.changeReason) || 'Atualização de acompanhamento da meta',
         ]
       );
     }
 
-    const prog = calculateGoalProgress({
-      initialValue: nextInit,
-      currentValue: nextCurrent === null ? null : Number(nextCurrent),
-      targetValue: nextTarget,
-      rangeMin: nextMin === null ? null : Number(nextMin),
-      rangeMax: nextMax === null ? null : Number(nextMax),
-      direction: nextDir,
-    });
+    const nextStatus =
+      normalized.progressSource === 'activities'
+        ? String(current.status || 'no_prazo')
+        : calculateGoalProgress({
+            initialValue: nextInit,
+            currentValue: nextCurrent === null ? null : Number(nextCurrent),
+            targetValue: normalized.targetValue,
+            rangeMin: nextMin === null ? null : Number(nextMin),
+            rangeMax: nextMax === null ? null : Number(nextMax),
+            direction: normalized.direction,
+          }).status;
 
     await dataAdapter.execute(
       `UPDATE goals SET
         name = ?, objective_id = ?, indicator_id = ?, initial_value = ?, current_value = ?,
         target_value = ?, range_min = ?, range_max = ?, tolerance_percent = ?, start_date = ?,
-        due_date = ?, monthly_targets_json = ?, tracking_mode = ?, owner_name = ?, priority = ?, direction = ?,
-        status = ?, notes = ?, updated_at = datetime('now')
+        due_date = ?, monthly_targets_json = ?, tracking_mode = ?, owner_name = ?, responsible_id = ?, priority = ?, direction = ?,
+        status = ?, progress_source = ?, goal_type = ?, target_percent = ?, target_task_count = ?, target_action_id = ?,
+        notes = ?, updated_at = datetime('now')
        WHERE id = ? AND company_id = ?`,
       [
-        d.name !== undefined ? d.name.trim() : (current.name as string),
-        d.objectiveId !== undefined ? d.objectiveId : (current.objective_id as number | null),
-        d.indicatorId !== undefined ? d.indicatorId : (current.indicator_id as number | null),
+        nextName,
+        nextObjectiveId,
+        nextIndicatorId,
         nextInit,
         nextCurrent,
-        nextTarget,
+        normalized.targetValue,
         nextMin,
         nextMax,
-        d.tolerancePercent ?? Number(current.tolerance_percent),
-        d.startDate ?? (current.start_date as string),
-        d.dueDate ?? (current.due_date as string),
-        d.monthlyTargets ? JSON.stringify(d.monthlyTargets) : (current.monthly_targets_json as string),
-        d.trackingMode ?? (current.tracking_mode as string) ?? 'snapshot',
-        d.ownerName !== undefined ? d.ownerName.trim() : (current.owner_name as string),
-        d.priority ?? (current.priority as string),
-        nextDir,
-        prog.status,
-        d.notes !== undefined ? d.notes.trim() : (current.notes as string),
+        nextTolerance,
+        nextStartDate,
+        nextDueDate,
+        nextMonthlyTargetsJson,
+        nextTrackingMode,
+        nextOwnerName,
+        nextResponsibleId,
+        nextPriority,
+        normalized.direction,
+        nextStatus,
+        normalized.progressSource,
+        normalized.goalType,
+        normalized.targetPercent,
+        normalized.targetTaskCount,
+        normalized.targetActionId,
+        nextNotes,
         id,
         companyId,
       ]
     );
 
-    const linkedIndicatorId =
-      d.indicatorId !== undefined ? d.indicatorId : (current.indicator_id as number | null);
-    if (linkedIndicatorId) {
+    if (nextObjectiveId !== prevObjectiveId) {
       await dataAdapter.execute(
-        `UPDATE indicators SET target_value = ? WHERE id = ? AND company_id = ?`,
-        [nextTarget, Number(linkedIndicatorId), companyId]
+        `UPDATE action_plans
+         SET objective_id = ?, updated_at = datetime('now')
+         WHERE goal_id = ? AND company_id = ? AND archived_at IS NULL`,
+        [nextObjectiveId, id, companyId]
       );
     }
 
-    if (d.trackingMode && d.trackingMode !== current.tracking_mode) {
+    if (nextIndicatorId && normalized.progressSource !== 'activities') {
+      await dataAdapter.execute(
+        `UPDATE indicators SET target_value = ? WHERE id = ? AND company_id = ?`,
+        [normalized.targetValue, Number(nextIndicatorId), companyId]
+      );
+    }
+
+    const shouldRecomputeMetricSummary =
+      normalized.progressSource !== 'activities' &&
+      (nextIndicatorId !== prevIndicatorId ||
+        nextTrackingMode !== String(current.tracking_mode || 'snapshot') ||
+        normalized.targetValue !== Number(current.target_value) ||
+        nextInit !== Number(current.initial_value) ||
+        normalized.direction !== String(current.direction || 'higher_better') ||
+        normalized.goalType !== ((current.goal_type as string | null) ?? null) ||
+        nextMin !== (current.range_min != null ? Number(current.range_min) : null) ||
+        nextMax !== (current.range_max != null ? Number(current.range_max) : null) ||
+        nextStartDate !== String(current.start_date || '') ||
+        nextDueDate !== String(current.due_date || '') ||
+        normalized.progressSource !== String(current.progress_source || 'metric'));
+
+    if (shouldRecomputeMetricSummary) {
       await recomputeGoalSummary(id, companyId);
     }
+    await recomputeOkrCascadeForCompany(companyId);
 
     const updated = (await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM goals WHERE id = ?`,
@@ -4213,15 +4644,17 @@ apiRouter.put(
           );
         }
 
-        await recomputeGoalSummary(goalId, companyId);
-        await logAudit(
-          req.user!.id,
-          companyId,
-          'UPDATE',
-          'goal_progress',
-          `Andamento mensal (${monthLabel}) atualizado na meta: ${String(goalRow.name)}`
-        );
+        await recomputeGoalSummary(goalId, companyId, tx);
       });
+
+      await logAudit(
+        req.user!.id,
+        companyId,
+        'UPDATE',
+        'goal_progress',
+        `Andamento mensal (${monthLabel}) atualizado na meta: ${String(goalRow.name)}`
+      );
+      await recomputeOkrCascadeForCompany(companyId);
 
       const [updatedGoal, progressRows, history] = await Promise.all([
         dataAdapter.queryOne<Record<string, unknown>>(
@@ -4260,6 +4693,7 @@ apiRouter.delete(
       `UPDATE goals SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
       [Number(req.params.id), companyId]
     );
+    await recomputeOkrCascadeForCompany(companyId);
     res.json({ ok: true });
   })
 );
@@ -4282,6 +4716,7 @@ function mapActionRow(
     whereText: r.where_text || '',
     whenDate: r.when_date || '',
     who: r.who || '',
+    responsibleId: r.responsible_id != null ? Number(r.responsible_id) : null,
     how: r.how || '',
     howMuch: r.how_much ?? 0,
     objectiveId: r.objective_id ?? null,
@@ -4366,6 +4801,7 @@ const actionSchema = z.object({
   whereText: z.string().optional().default(''),
   whenDate: z.string().optional().default(''),
   who: z.string().optional().default(''),
+  responsibleId: z.number().int().positive().nullable().optional().default(null),
   how: z.string().optional().default(''),
   howMuch: z.number().optional().default(0),
   objectiveId: z.number().int().positive().nullable().optional().default(null),
@@ -4411,14 +4847,17 @@ apiRouter.post(
       if (!baselineLabel) baselineLabel = snap.periodLabel;
     }
 
+    const effectiveObjectiveId =
+      d.objectiveId ?? (d.goalId ? await resolveGoalObjectiveId(companyId, d.goalId) : null);
+
     const r = await dataAdapter.execute(
       `INSERT INTO action_plans (
-        company_id, title, what, why, where_text, when_date, who, how, how_much,
+        company_id, title, what, why, where_text, when_date, who, responsible_id, how, how_much,
         objective_id, indicator_id, baseline_indicator_value, baseline_period_label,
         goal_id, diagnostic_id, meeting_id,
         priority, start_date, due_date, completion_percent, checklist_json,
         attachments_json, notes, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         companyId,
         d.title.trim(),
@@ -4427,9 +4866,10 @@ apiRouter.post(
         d.whereText,
         d.whenDate || d.dueDate,
         d.who,
+        d.responsibleId,
         d.how,
         d.howMuch,
-        d.objectiveId,
+        effectiveObjectiveId,
         d.indicatorId,
         baselineVal,
         baselineLabel,
@@ -4446,6 +4886,7 @@ apiRouter.post(
         d.status,
       ]
     );
+    await recomputeOkrCascadeForCompany(companyId);
     await logAudit(req.user!.id, companyId, 'CREATE', 'action_plan', `Plano de ação criado: ${d.title}`);
     const row = (await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM action_plans WHERE id = ?`,
@@ -4473,31 +4914,57 @@ apiRouter.put(
       res.status(404).json({ error: 'Plano de ação não encontrado.' });
       return;
     }
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasField = (k: string) => Object.prototype.hasOwnProperty.call(rawBody, k);
+
     const parsed = actionSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
       return;
     }
     const d = parsed.data;
-    const nextStatus = d.status ?? String(current.status);
-    let nextCompletion = d.completionPercent ?? Number(current.completion_percent);
-    if (nextStatus === 'done' && d.completionPercent === undefined) {
+    const nextStatus =
+      hasField('status') && d.status !== undefined ? d.status : String(current.status);
+    const hasExplicitCompletion =
+      hasField('completionPercent') && d.completionPercent !== undefined;
+    let nextCompletion = hasExplicitCompletion
+      ? d.completionPercent!
+      : Number(current.completion_percent ?? 0);
+
+    if (nextStatus === 'done' && !hasExplicitCompletion) {
       nextCompletion = 100;
+    } else if (String(current.status) === 'done' && nextStatus !== 'done' && !hasExplicitCompletion) {
+      const effectiveChecklist =
+        hasField('checklist') && d.checklist
+          ? d.checklist
+          : safeJson<{ done?: boolean }[]>(current.checklist_json, []);
+      if (effectiveChecklist.length > 0) {
+        const doneItems = effectiveChecklist.filter((i) => Boolean(i.done)).length;
+        const pct = Math.round((doneItems / effectiveChecklist.length) * 100);
+        nextCompletion = pct >= 100 ? (nextStatus === 'in_progress' ? 50 : 0) : pct;
+      } else {
+        nextCompletion = 0;
+      }
     }
 
     const nextIndicatorId =
-      d.indicatorId !== undefined ? d.indicatorId : (current.indicator_id as number | null);
+      hasField('indicatorId') && d.indicatorId !== undefined
+        ? d.indicatorId
+        : (current.indicator_id as number | null);
     const prevIndicatorId = current.indicator_id ? Number(current.indicator_id) : null;
-    const nextStartDate = String(d.startDate ?? current.start_date ?? '');
+    const nextStartDate =
+      hasField('startDate') && d.startDate !== undefined
+        ? String(d.startDate)
+        : String(current.start_date ?? '');
 
     let nextBaselineValue: number | null =
-      d.baselineIndicatorValue !== undefined
+      hasField('baselineIndicatorValue') && d.baselineIndicatorValue !== undefined
         ? d.baselineIndicatorValue
         : current.baseline_indicator_value !== null && current.baseline_indicator_value !== undefined
           ? Number(current.baseline_indicator_value)
           : null;
     let nextBaselineLabel =
-      d.baselinePeriodLabel !== undefined
+      hasField('baselinePeriodLabel') && d.baselinePeriodLabel !== undefined
         ? d.baselinePeriodLabel
         : String(current.baseline_period_label ?? '');
 
@@ -4505,52 +4972,81 @@ apiRouter.put(
       nextBaselineValue = null;
       nextBaselineLabel = '';
     } else if (
-      (nextIndicatorId !== prevIndicatorId && d.baselineIndicatorValue === undefined) ||
-      (nextBaselineValue === null && d.baselineIndicatorValue === undefined)
+      (nextIndicatorId !== prevIndicatorId && !hasField('baselineIndicatorValue')) ||
+      (nextBaselineValue === null && !hasField('baselineIndicatorValue'))
     ) {
       const snap = await snapshotIndicatorBaseline(companyId, Number(nextIndicatorId), nextStartDate);
       nextBaselineValue = snap.value;
       nextBaselineLabel = snap.periodLabel;
     }
 
+    const prevGoalId = current.goal_id != null ? Number(current.goal_id) : null;
+    const nextGoalId =
+      hasField('goalId') && d.goalId !== undefined ? d.goalId : prevGoalId;
+    let nextObjectiveId =
+      hasField('objectiveId') && d.objectiveId !== undefined
+        ? d.objectiveId
+        : (current.objective_id != null ? Number(current.objective_id) : null);
+
+    if (hasField('goalId')) {
+      if (nextGoalId != null && (!hasField('objectiveId') || d.objectiveId == null)) {
+        const inheritedObjId = await resolveGoalObjectiveId(companyId, nextGoalId);
+        if (inheritedObjId) {
+          nextObjectiveId = inheritedObjId;
+        } else if (!hasField('objectiveId') && prevGoalId != null) {
+          const prevGoalObjId = await resolveGoalObjectiveId(companyId, prevGoalId);
+          if (prevGoalObjId != null && nextObjectiveId === prevGoalObjId) {
+            nextObjectiveId = null;
+          }
+        }
+      } else if (nextGoalId === null && !hasField('objectiveId') && prevGoalId != null) {
+        const prevGoalObjId = await resolveGoalObjectiveId(companyId, prevGoalId);
+        if (prevGoalObjId != null && nextObjectiveId === prevGoalObjId) {
+          nextObjectiveId = null;
+        }
+      }
+    }
+
     await dataAdapter.execute(
       `UPDATE action_plans SET
-        title = ?, what = ?, why = ?, where_text = ?, when_date = ?, who = ?, how = ?, how_much = ?,
+        title = ?, what = ?, why = ?, where_text = ?, when_date = ?, who = ?, responsible_id = ?, how = ?, how_much = ?,
         objective_id = ?, indicator_id = ?, baseline_indicator_value = ?, baseline_period_label = ?,
         goal_id = ?, diagnostic_id = ?, meeting_id = ?,
         priority = ?, start_date = ?, due_date = ?, completion_percent = ?,
         checklist_json = ?, attachments_json = ?, notes = ?, status = ?, updated_at = datetime('now')
        WHERE id = ? AND company_id = ?`,
       [
-        d.title ?? (current.title as string),
-        d.what ?? (current.what as string),
-        d.why ?? (current.why as string),
-        d.whereText ?? (current.where_text as string),
-        d.whenDate ?? (current.when_date as string),
-        d.who ?? (current.who as string),
-        d.how ?? (current.how as string),
-        d.howMuch ?? Number(current.how_much),
-        d.objectiveId !== undefined ? d.objectiveId : (current.objective_id as number | null),
-        nextIndicatorId,
+        hasField('title') && d.title !== undefined ? d.title : (current.title as string),
+        hasField('what') && d.what !== undefined ? d.what : (current.what as string),
+        hasField('why') && d.why !== undefined ? d.why : (current.why as string),
+        hasField('whereText') && d.whereText !== undefined ? d.whereText : (current.where_text as string),
+        hasField('whenDate') && d.whenDate !== undefined ? d.whenDate : (current.when_date as string),
+        hasField('who') && d.who !== undefined ? d.who : (current.who as string),
+        hasField('responsibleId') && d.responsibleId !== undefined ? d.responsibleId : (current.responsible_id as number | null),
+        hasField('how') && d.how !== undefined ? d.how : (current.how as string),
+        hasField('howMuch') && d.howMuch !== undefined ? d.howMuch : Number(current.how_much),
+        nextObjectiveId,
+        hasField('indicatorId') ? nextIndicatorId : (current.indicator_id as number | null),
         nextBaselineValue,
         nextBaselineLabel,
-        d.goalId !== undefined ? d.goalId : (current.goal_id as number | null),
-        d.diagnosticId !== undefined ? d.diagnosticId : (current.diagnostic_id as number | null),
-        d.meetingId !== undefined ? d.meetingId : (current.meeting_id as number | null),
-        d.priority ?? (current.priority as string),
-        nextStartDate,
-        d.dueDate ?? (current.due_date as string),
+        nextGoalId,
+        hasField('diagnosticId') && d.diagnosticId !== undefined ? d.diagnosticId : (current.diagnostic_id as number | null),
+        hasField('meetingId') && d.meetingId !== undefined ? d.meetingId : (current.meeting_id as number | null),
+        hasField('priority') && d.priority !== undefined ? d.priority : (current.priority as string),
+        hasField('startDate') ? nextStartDate : (current.start_date as string),
+        hasField('dueDate') && d.dueDate !== undefined ? d.dueDate : (current.due_date as string),
         nextCompletion,
-        d.checklist ? JSON.stringify(d.checklist) : (current.checklist_json as string),
-        d.attachments ? JSON.stringify(d.attachments) : (current.attachments_json as string),
-        d.notes ?? (current.notes as string),
+        hasField('checklist') && d.checklist ? JSON.stringify(d.checklist) : (current.checklist_json as string),
+        hasField('attachments') && d.attachments ? JSON.stringify(d.attachments) : (current.attachments_json as string),
+        hasField('notes') && d.notes !== undefined ? d.notes : (current.notes as string),
         nextStatus,
         id,
         companyId,
       ]
     );
+    await recomputeOkrCascadeForCompany(companyId);
 
-    if (d.status && d.status !== current.status) {
+    if (hasField('status') && d.status !== undefined && nextStatus !== String(current.status)) {
       await logAudit(
         req.user!.id,
         companyId,
@@ -4580,6 +5076,7 @@ apiRouter.delete(
       `UPDATE action_plans SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
       [Number(req.params.id), companyId]
     );
+    await recomputeOkrCascadeForCompany(companyId);
     res.json({ ok: true });
   })
 );
@@ -5845,6 +6342,11 @@ apiRouter.post(
           summary.actionsCreated++;
         }
       }
+    }
+
+    if (syncIndicatorsAndEntries || syncGoalsAndActions) {
+      await syncCompanyGoalsFromEntries(companyId);
+      await recomputeOkrCascadeForCompany(companyId);
     }
 
     await logAudit(

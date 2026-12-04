@@ -28,9 +28,12 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActionPlan,
+  CompanyResponsible,
   Goal,
   GoalHistoryItem,
   GoalMonthlyProgress,
+  GoalProgressSource,
   GoalTrackingMode,
   Indicator,
   IndicatorDirection,
@@ -41,10 +44,13 @@ import type {
 import { apiFetch } from '../services/api';
 import { Modal } from '../components/ui/Modal';
 import { SearchableSelect } from '../components/ui/SearchableSelect';
+import { DatePickerCalendar } from '../components/ui/DatePickerCalendar';
+import { ResponsibleSelect } from '../components/ui/ResponsibleSelect';
 import { BrNumericInput } from '../components/ui/BrNumericInput';
 import { useToast } from '../components/ui/Toast';
 import { EmptyState } from '../components/ui/EmptyState';
 import { getGoalStatusLabel } from '../utils/analyticsEngine';
+import { computeKeyResultProgress } from '../utils/okrCascadeEngine';
 import {
   MONTHS_PT_FULL,
   MONTHS_PT_SHORT,
@@ -95,7 +101,9 @@ const EMPTY_GOAL = {
   startDate: new Date().toISOString().slice(0, 10),
   dueDate: `${new Date().getFullYear()}-12-31`,
   trackingMode: 'cumulative' as GoalTrackingMode,
+  progressSource: 'metric' as GoalProgressSource,
   ownerName: '',
+  responsibleId: null as number | null,
   priority: 'alta' as Goal['priority'],
   direction: 'higher_better' as IndicatorDirection,
   notes: '',
@@ -119,7 +127,27 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
   const [indicatorEntries, setIndicatorEntries] = useState<MonthlyEntry[]>([]);
   const [indicators, setIndicators] = useState<Indicator[]>([]);
   const [objectives, setObjectives] = useState<StrategicObjective[]>([]);
+  const [actions, setActions] = useState<ActionPlan[]>([]);
+  const [responsibles, setResponsibles] = useState<CompanyResponsible[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const [quickAction, setQuickAction] = useState<{
+    open: boolean;
+    goalId: number | null;
+    objectiveId: number | null;
+    title: string;
+    who: string;
+    responsibleId: number | null;
+    dueDate: string;
+  }>({
+    open: false,
+    goalId: null,
+    objectiveId: null,
+    title: '',
+    who: '',
+    responsibleId: null,
+    dueDate: new Date().toISOString().slice(0, 10),
+  });
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -134,7 +162,7 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
   const loadData = async () => {
     setLoading(true);
     try {
-      const [gRes, inds, ents, bsc] = await Promise.all([
+      const [gRes, inds, ents, bsc, acts, resps] = await Promise.all([
         apiFetch<{
           goals: Goal[];
           history: GoalHistoryItem[];
@@ -143,6 +171,8 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
         apiFetch<Indicator[]>(`/api/companies/${companyId}/indicators`),
         apiFetch<MonthlyEntry[]>(`/api/companies/${companyId}/entries?year=${year}`),
         apiFetch<{ objectives: StrategicObjective[] }>(`/api/companies/${companyId}/bsc`),
+        apiFetch<ActionPlan[]>(`/api/companies/${companyId}/action-plans`),
+        apiFetch<CompanyResponsible[]>(`/api/companies/${companyId}/responsibles`),
       ]);
       setGoals(gRes.goals);
       setHistory(gRes.history);
@@ -150,6 +180,8 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
       setIndicators(inds);
       setIndicatorEntries(ents);
       setObjectives(bsc.objectives);
+      setActions(acts);
+      setResponsibles(resps);
     } catch {
       notify('Erro ao carregar metas.', 'error');
     } finally {
@@ -217,7 +249,9 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
       startDate: g.startDate,
       dueDate: g.dueDate,
       trackingMode: g.trackingMode || 'snapshot',
+      progressSource: g.progressSource || 'metric',
       ownerName: g.ownerName,
+      responsibleId: g.responsibleId ?? null,
       priority: g.priority,
       direction: g.direction,
       notes: g.notes,
@@ -720,29 +754,73 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
                     </div>
                   </div>
 
-                  {/* Progress bar */}
-                  <div>
-                    <div className="flex justify-between text-[11px] mb-1 text-slate-500">
-                      <span className="truncate">
-                        {obj ? `Objetivo: ${obj.name}` : DIRECTION_LABELS[g.direction]}
-                      </span>
-                      <span className="font-mono font-semibold">{ev.progressPercent}%</span>
-                    </div>
-                    <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full rounded-full transition-all ${
-                          ev.status === 'atingida'
-                            ? 'bg-emerald-500'
-                            : ev.status === 'em_atraso'
-                              ? 'bg-rose-500'
-                              : ev.status === 'atencao'
-                                ? 'bg-amber-500'
-                                : 'bg-indigo-600'
-                        }`}
-                        style={{ width: `${ev.progressPercent}%` }}
-                      />
-                    </div>
-                  </div>
+                  {/* Progress bar & Linked Activities */}
+                  {(() => {
+                    const krSummary = computeKeyResultProgress(g, actions);
+                    const displayPct =
+                      g.progressSource === 'activities'
+                        ? krSummary.progressPercent
+                        : ev.progressPercent;
+                    return (
+                      <div className="space-y-2.5">
+                        <div>
+                          <div className="flex justify-between text-[11px] mb-1 text-slate-500">
+                            <span className="truncate">
+                              {obj ? `Objetivo: ${obj.name}` : DIRECTION_LABELS[g.direction]}
+                            </span>
+                            <span className="font-mono font-semibold">{displayPct}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all ${
+                                ev.status === 'atingida' || displayPct >= 100
+                                  ? 'bg-emerald-500'
+                                  : ev.status === 'em_atraso'
+                                    ? 'bg-rose-500'
+                                    : ev.status === 'atencao'
+                                      ? 'bg-amber-500'
+                                      : 'bg-indigo-600'
+                              }`}
+                              style={{ width: `${displayPct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {krSummary.activitiesTotal > 0 ? (
+                              <>
+                                Atividades:{' '}
+                                <strong className="text-slate-800 dark:text-slate-200">
+                                  {krSummary.activitiesDone}/{krSummary.activitiesTotal} concluídas
+                                </strong>{' '}
+                                ({krSummary.activitiesAvgPercent}%)
+                              </>
+                            ) : (
+                              'Nenhuma atividade 5W2H vinculada'
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuickAction({
+                                open: true,
+                                goalId: g.id,
+                                objectiveId: g.objectiveId,
+                                title: '',
+                                who: '',
+                                responsibleId: null,
+                                dueDate: new Date().toISOString().slice(0, 10),
+                              })
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" /> Nova atividade
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Action Footer */}
                   <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
@@ -1289,6 +1367,27 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
 
             <div className="md:col-span-2">
               <SearchableSelect
+                label="Fonte de cálculo do Key Result (OKR)"
+                clearable={false}
+                value={form.progressSource}
+                onChange={(v) =>
+                  setForm({ ...form, progressSource: v as GoalProgressSource })
+                }
+                options={[
+                  {
+                    value: 'metric',
+                    label: 'Meta numérica / indicador vinculado (valor inicial → alvo)',
+                  },
+                  {
+                    value: 'activities',
+                    label: 'Automático pela execução das atividades (Planos de Ação 5W2H)',
+                  },
+                ]}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <SearchableSelect
                 label="Como acompanhar a evolução mensal desta meta"
                 clearable={false}
                 value={form.trackingMode}
@@ -1309,17 +1408,16 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
               ]}
             />
 
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                Responsável
-              </label>
-              <input
-                type="text"
-                value={form.ownerName}
-                onChange={(e) => setForm({ ...form, ownerName: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-            </div>
+            <ResponsibleSelect
+              companyId={companyId}
+              responsibleId={form.responsibleId}
+              ownerName={form.ownerName}
+              responsibles={responsibles}
+              onResponsibleCreated={(r) => setResponsibles((prev) => [...prev, r])}
+              onChange={({ responsibleId, ownerName }) =>
+                setForm({ ...form, responsibleId, ownerName })
+              }
+            />
 
             <BrNumericInput
               label="Valor inicial (linha de base)"
@@ -1352,29 +1450,19 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
               />
             )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                Data de início da meta
-              </label>
-              <input
-                type="date"
-                value={form.startDate}
-                onChange={(e) => setForm({ ...form, startDate: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-            </div>
+            <DatePickerCalendar
+              label="Data de início da meta"
+              value={form.startDate}
+              onChange={(val) => setForm({ ...form, startDate: val })}
+              placeholder="Selecionar início..."
+            />
 
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                Prazo final (vencimento)
-              </label>
-              <input
-                type="date"
-                value={form.dueDate}
-                onChange={(e) => setForm({ ...form, dueDate: e.target.value })}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-            </div>
+            <DatePickerCalendar
+              label="Prazo final (vencimento)"
+              value={form.dueDate}
+              onChange={(val) => setForm({ ...form, dueDate: val })}
+              placeholder="Selecionar prazo..."
+            />
 
             {editingId && (
               <div className="md:col-span-2">
@@ -1390,6 +1478,95 @@ export const GoalsModule: React.FC<GoalsModuleProps> = ({
                 />
               </div>
             )}
+          </div>
+        </form>
+      </Modal>
+
+      {/* Quick Create Activity for KR */}
+      <Modal
+        open={quickAction.open}
+        onClose={() => setQuickAction((p) => ({ ...p, open: false }))}
+        title="Nova Atividade (5W2H) para este Key Result"
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setQuickAction((p) => ({ ...p, open: false }))}
+              className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              form="kr-quick-action-form"
+              className="px-5 py-2 rounded-lg bg-sky-600 text-white text-sm font-semibold cursor-pointer"
+            >
+              Salvar atividade
+            </button>
+          </>
+        }
+      >
+        <form
+          id="kr-quick-action-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!quickAction.title.trim() || !quickAction.goalId) return;
+            try {
+              await apiFetch(`/api/companies/${companyId}/action-plans`, {
+                method: 'POST',
+                body: JSON.stringify({
+                  title: quickAction.title.trim(),
+                  what: quickAction.title.trim(),
+                  goalId: quickAction.goalId,
+                  objectiveId: quickAction.objectiveId,
+                  who: quickAction.who,
+                  responsibleId: quickAction.responsibleId,
+                  dueDate: quickAction.dueDate,
+                  whenDate: quickAction.dueDate,
+                  priority: 'alta',
+                  status: 'todo',
+                }),
+              });
+              notify('Atividade criada e vinculada ao Key Result!');
+              setQuickAction((p) => ({ ...p, open: false }));
+              await loadData();
+              onDataChanged?.();
+            } catch (err) {
+              notify(err instanceof Error ? err.message : 'Erro ao criar atividade.', 'error');
+            }
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
+              Título da atividade *
+            </label>
+            <input
+              type="text"
+              required
+              value={quickAction.title}
+              onChange={(e) => setQuickAction((p) => ({ ...p, title: e.target.value }))}
+              placeholder="Ex.: Implantar rotina semanal de cobrança"
+              className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <ResponsibleSelect
+              companyId={companyId}
+              responsibleId={quickAction.responsibleId}
+              ownerName={quickAction.who}
+              responsibles={responsibles}
+              onResponsibleCreated={(r) => setResponsibles((prev) => [...prev, r])}
+              onChange={({ responsibleId, ownerName }) =>
+                setQuickAction((p) => ({ ...p, responsibleId, who: ownerName }))
+              }
+            />
+            <DatePickerCalendar
+              label="Prazo da atividade"
+              value={quickAction.dueDate}
+              onChange={(val) => setQuickAction((p) => ({ ...p, dueDate: val }))}
+            />
           </div>
         </form>
       </Modal>

@@ -551,6 +551,22 @@ export async function initializeDatabase(): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_admin_notifications_read ON admin_notifications(is_read, created_at);
+
+    -- Responsáveis cadastrados por empresa para atribuição em Objetivos, KRs e Atividades
+    CREATE TABLE IF NOT EXISTS company_responsibles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      role_title TEXT NOT NULL DEFAULT '',
+      department TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      avatar_color TEXT NOT NULL DEFAULT '#D4AF37',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_company_responsibles_company ON company_responsibles(company_id, is_active);
   `);
 
   // Safe non-destructive column migrations for existing databases
@@ -563,9 +579,18 @@ export async function initializeDatabase(): Promise<void> {
   await ensureTableColumn('mind_maps', 'created_at', `TEXT NOT NULL DEFAULT ''`);
 
   await ensureTableColumn('strategic_objectives', 'scenario_id', `INTEGER DEFAULT NULL`);
+  await ensureTableColumn('strategic_objectives', 'progress_percent', `REAL NOT NULL DEFAULT 0`);
+  await ensureTableColumn('strategic_objectives', 'responsible_id', `INTEGER DEFAULT NULL`);
   await ensureTableColumn('goals', 'scenario_id', `INTEGER DEFAULT NULL`);
   await ensureTableColumn('goals', 'tracking_mode', `TEXT NOT NULL DEFAULT 'snapshot'`);
+  await ensureTableColumn('goals', 'progress_source', `TEXT NOT NULL DEFAULT 'metric'`);
+  await ensureTableColumn('goals', 'responsible_id', `INTEGER DEFAULT NULL`);
+  await ensureTableColumn('goals', 'goal_type', `TEXT DEFAULT NULL`);
+  await ensureTableColumn('goals', 'target_percent', `DOUBLE PRECISION DEFAULT NULL`);
+  await ensureTableColumn('goals', 'target_task_count', `INTEGER DEFAULT NULL`);
+  await ensureTableColumn('goals', 'target_action_id', `INTEGER DEFAULT NULL`);
   await ensureTableColumn('action_plans', 'scenario_id', `INTEGER DEFAULT NULL`);
+  await ensureTableColumn('action_plans', 'responsible_id', `INTEGER DEFAULT NULL`);
   await ensureTableColumn('access_requests', 'requested_password_hash', `TEXT NOT NULL DEFAULT ''`);
 
   // Run additive Phase 1, Phase 2 & Phase 3 migrations

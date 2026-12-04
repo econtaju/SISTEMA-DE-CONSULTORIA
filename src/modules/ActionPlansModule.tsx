@@ -20,6 +20,7 @@ import type {
   ActionChecklistItem,
   ActionPlan,
   ActionStatus,
+  CompanyResponsible,
   Diagnostic,
   Goal,
   Indicator,
@@ -35,6 +36,8 @@ import {
 import { evaluateActionIndicatorImpact } from '../utils/workflowConnectionsEngine';
 import { BrNumericInput } from '../components/ui/BrNumericInput';
 import { SearchableSelect } from '../components/ui/SearchableSelect';
+import { DatePickerCalendar } from '../components/ui/DatePickerCalendar';
+import { ResponsibleSelect } from '../components/ui/ResponsibleSelect';
 import { Modal } from '../components/ui/Modal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { useToast } from '../components/ui/Toast';
@@ -70,6 +73,7 @@ const EMPTY_FORM = {
   whereText: '',
   whenDate: '',
   who: '',
+  responsibleId: null as number | null,
   how: '',
   howMuch: 0,
   objectiveId: '' as string,
@@ -109,6 +113,7 @@ export const ActionPlansModule: React.FC<ActionPlansModuleProps> = ({
   const [indicators, setIndicators] = useState<Indicator[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [diagnostics, setDiagnostics] = useState<Diagnostic[]>([]);
+  const [responsibles, setResponsibles] = useState<CompanyResponsible[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [viewMode, setViewMode] = useState<ViewMode>('kanban');
@@ -136,18 +141,20 @@ export const ActionPlansModule: React.FC<ActionPlansModuleProps> = ({
     setLoading(true);
     try {
       const periodQuery = year && month ? `?year=${year}&month=${month}` : '';
-      const [actData, bscData, indData, goalData, diagData] = await Promise.all([
+      const [actData, bscData, indData, goalData, diagData, respData] = await Promise.all([
         apiFetch<ActionPlan[]>(`/api/companies/${companyId}/action-plans${periodQuery}`),
         apiFetch<{ objectives: StrategicObjective[] }>(`/api/companies/${companyId}/bsc`),
         apiFetch<Indicator[]>(`/api/companies/${companyId}/indicators`),
         apiFetch<{ goals: Goal[] }>(`/api/companies/${companyId}/goals`),
         apiFetch<Diagnostic[]>(`/api/companies/${companyId}/diagnostics`),
+        apiFetch<CompanyResponsible[]>(`/api/companies/${companyId}/responsibles`),
       ]);
       setActions(actData);
       setObjectives(bscData.objectives || []);
       setIndicators(indData);
       setGoals(goalData.goals || []);
       setDiagnostics(diagData);
+      setResponsibles(respData);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Erro ao carregar planos de ação.', 'error');
     } finally {
@@ -277,6 +284,7 @@ export const ActionPlansModule: React.FC<ActionPlansModuleProps> = ({
       whereText: action.whereText,
       whenDate: action.whenDate || action.dueDate,
       who: action.who,
+      responsibleId: action.responsibleId ?? null,
       how: action.how,
       howMuch: action.howMuch || 0,
       objectiveId: action.objectiveId ? String(action.objectiveId) : '',
@@ -318,6 +326,7 @@ export const ActionPlansModule: React.FC<ActionPlansModuleProps> = ({
         whereText: form.whereText.trim(),
         whenDate: form.whenDate || form.dueDate,
         who: form.who.trim(),
+        responsibleId: form.responsibleId,
         how: form.how.trim(),
         howMuch: form.howMuch || 0,
         objectiveId: form.objectiveId ? Number(form.objectiveId) : null,
@@ -1216,18 +1225,17 @@ export const ActionPlansModule: React.FC<ActionPlansModuleProps> = ({
           </div>
 
           <div className="grid sm:grid-cols-4 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Quem (Responsável)
-              </label>
-              <input
-                type="text"
-                value={form.who}
-                onChange={(e) => setForm((f) => ({ ...f, who: e.target.value }))}
-                placeholder="Ex.: Mariana Lopes"
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
+            <ResponsibleSelect
+              companyId={companyId}
+              label="Quem (Responsável)"
+              responsibleId={form.responsibleId}
+              ownerName={form.who}
+              responsibles={responsibles}
+              onResponsibleCreated={(r) => setResponsibles((prev) => [...prev, r])}
+              onChange={({ responsibleId, ownerName }) =>
+                setForm((f) => ({ ...f, responsibleId, who: ownerName }))
+              }
+            />
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Onde (Área / Local)
@@ -1271,30 +1279,20 @@ export const ActionPlansModule: React.FC<ActionPlansModuleProps> = ({
           </div>
 
           <div className="grid sm:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Data de início
-              </label>
-              <input
-                type="date"
-                value={form.startDate}
-                onChange={(e) => setForm((f) => ({ ...f, startDate: e.target.value }))}
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Quando (Prazo final)
-              </label>
-              <input
-                type="date"
-                value={form.dueDate}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, dueDate: e.target.value, whenDate: e.target.value }))
-                }
-                className="w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              />
-            </div>
+            <DatePickerCalendar
+              label="Data de início"
+              value={form.startDate}
+              onChange={(val) => setForm((f) => ({ ...f, startDate: val }))}
+              placeholder="Selecionar início..."
+            />
+            <DatePickerCalendar
+              label="Quando (Prazo final)"
+              value={form.dueDate}
+              onChange={(val) =>
+                setForm((f) => ({ ...f, dueDate: val, whenDate: val }))
+              }
+              placeholder="Selecionar prazo..."
+            />
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Percentual concluído (%)
@@ -1345,12 +1343,23 @@ export const ActionPlansModule: React.FC<ActionPlansModuleProps> = ({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Meta relacionada
+                Key Result (Meta relacionada)
               </label>
               <SearchableSelect
                 placeholder="Opcional..."
                 value={form.goalId}
-                onChange={(v) => setForm((f) => ({ ...f, goalId: String(v || '') }))}
+                onChange={(v) => {
+                  const nextGoalId = String(v || '');
+                  const matchedGoal = goals.find((g) => String(g.id) === nextGoalId);
+                  setForm((f) => ({
+                    ...f,
+                    goalId: nextGoalId,
+                    objectiveId:
+                      matchedGoal?.objectiveId != null
+                        ? String(matchedGoal.objectiveId)
+                        : f.objectiveId,
+                  }));
+                }}
                 options={goals.map((g) => ({ value: String(g.id), label: g.name }))}
               />
             </div>

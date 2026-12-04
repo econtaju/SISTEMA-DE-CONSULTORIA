@@ -495,6 +495,7 @@ function MainApp() {
             company={activeCompany}
             mode="strategy"
             onCompanyUpdated={() => loadCompanies(activeCompany.id)}
+            onNavigateModule={(m) => navigateTo(m)}
           />
         );
       case 'bsc':
@@ -504,6 +505,7 @@ function MainApp() {
             company={activeCompany}
             mode={activeCompany.usarBsc ? 'bsc' : 'strategy'}
             onCompanyUpdated={() => loadCompanies(activeCompany.id)}
+            onNavigateModule={(m) => navigateTo(m)}
           />
         );
       case 'goals':

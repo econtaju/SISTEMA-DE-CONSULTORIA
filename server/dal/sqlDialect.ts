@@ -42,6 +42,7 @@ export const BPH_TABLES = [
   'client_dashboards',
   'access_requests',
   'admin_notifications',
+  'company_responsibles',
 ] as const;
 
 export type BphTableName = (typeof BPH_TABLES)[number];

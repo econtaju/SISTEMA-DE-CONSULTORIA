@@ -767,6 +767,38 @@ export interface SimulationScenario {
   updatedAt: string;
 }
 
+export interface CompanyResponsible {
+  id: number;
+  companyId: number;
+  name: string;
+  roleTitle: string;
+  department: string;
+  email: string;
+  phone: string;
+  avatarColor: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export type GoalProgressSource = 'metric' | 'activities';
+
+export type GoalType =
+  | 'increase'
+  | 'decrease'
+  | 'task_indicator'
+  | 'target_percent'
+  | 'target_range';
+
+export type GoalStatus = 'no_prazo' | 'atencao' | 'em_atraso' | 'atingida';
+
+export interface GoalLinkedActionsSummary {
+  total: number;
+  done: number;
+  avgPercent: number;
+  progressPercent: number;
+  status: GoalStatus;
+}
+
 export interface StrategicObjective {
   id: number;
   companyId: number;
@@ -776,6 +808,8 @@ export interface StrategicObjective {
   department: string;
   justification: string;
   ownerName: string;
+  responsibleId?: number | null;
+  progressPercent?: number;
   startDate: string;
   dueDate: string;
   priority: 'critica' | 'alta' | 'media' | 'baixa';
@@ -826,10 +860,17 @@ export interface Goal {
   dueDate: string;
   monthlyTargets: Record<string, number>; // "2026-01": 100000
   trackingMode: GoalTrackingMode;
+  progressSource?: GoalProgressSource;
+  goalType?: GoalType | null;
+  targetPercent?: number | null;
+  targetTaskCount?: number | null;
+  targetActionId?: number | null;
+  linkedActionsSummary?: GoalLinkedActionsSummary;
+  responsibleId?: number | null;
   ownerName: string;
   priority: 'critica' | 'alta' | 'media' | 'baixa';
   direction: IndicatorDirection;
-  status: 'no_prazo' | 'atencao' | 'em_atraso' | 'atingida';
+  status: GoalStatus;
   notes: string;
   updatedAt: string;
 }
@@ -861,6 +902,7 @@ export interface ActionPlan {
   whereText: string;
   whenDate: string;
   who: string;
+  responsibleId?: number | null;
   how: string;
   howMuch: number;
   objectiveId: number | null;

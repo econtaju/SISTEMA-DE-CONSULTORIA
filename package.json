@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test server/dal/sqlDialect.test.ts server/accessPolicy.test.ts src/utils/navigation.test.ts src/utils/goalTargetResolver.test.ts src/utils/clientPortalEngine.test.ts src/utils/workflowConnectionsEngine.test.ts src/utils/backupRetention.test.ts src/utils/mindMapLlmBridge.test.ts src/utils/whiteboardEngine.test.ts src/utils/calcEngine.test.ts src/utils/imageAnnotationEngine.test.ts"
+    "test": "tsx --test server/dal/sqlDialect.test.ts server/accessPolicy.test.ts server/okrCascadeService.test.ts src/utils/navigation.test.ts src/utils/goalTargetResolver.test.ts src/utils/clientPortalEngine.test.ts src/utils/workflowConnectionsEngine.test.ts src/utils/backupRetention.test.ts src/utils/mindMapLlmBridge.test.ts src/utils/whiteboardEngine.test.ts src/utils/calcEngine.test.ts src/utils/imageAnnotationEngine.test.ts src/utils/okrCascadeEngine.test.ts src/utils/engines.test.ts src/utils/gamificationEngine.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
