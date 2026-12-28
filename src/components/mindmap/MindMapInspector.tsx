@@ -267,9 +267,47 @@ export const MindMapInspector: React.FC<MindMapInspectorProps> = ({
               type="text"
               value={selectedEdge.label || ''}
               onChange={(e) => onUpdateEdge(selectedEdge.id, { label: e.target.value })}
-              placeholder="Ex.: Gera, Impacta, Próximo passo..."
+              placeholder="Ex.: Sim, Não, Gera, Impacta, Próximo passo..."
               className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
             />
+            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+              {(
+                [
+                  { label: 'Sim', color: '#10B981' },
+                  { label: 'Não', color: '#F43F5E' },
+                  { label: 'Aprovado', color: '#10B981' },
+                  { label: 'Revisar', color: '#F59E0B' },
+                  { label: 'Próximo', color: '#C99D2E' },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() =>
+                    onUpdateEdge(selectedEdge.id, {
+                      label: preset.label,
+                      color: preset.color,
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border cursor-pointer transition-colors ${
+                    selectedEdge.label === preset.label
+                      ? 'bg-[#C99D2E] text-slate-950 border-[#C99D2E]'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#C99D2E]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+              {selectedEdge.label && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateEdge(selectedEdge.id, { label: '' })}
+                  className="px-2 py-0.5 rounded-md text-[11px] text-slate-500 hover:text-rose-500 cursor-pointer"
+                >
+                  Limpar
+                </button>
+              )}
+            </div>
           </div>
 
           <div>

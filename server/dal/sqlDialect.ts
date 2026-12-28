@@ -43,6 +43,9 @@ export const BPH_TABLES = [
   'access_requests',
   'admin_notifications',
   'company_responsibles',
+  'ai_integrations',
+  'ai_audit_logs',
+  'ai_idempotency_keys',
 ] as const;
 
 export type BphTableName = (typeof BPH_TABLES)[number];

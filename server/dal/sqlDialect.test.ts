@@ -18,7 +18,7 @@ test('resolves unique schema-qualified and prefixed table names for Supabase iso
     resolveQualifiedTableName('monthly_entries', 'bph_consultoria', 'bph_'),
     '"bph_consultoria"."bph_monthly_entries"'
   );
-  assert.equal(BPH_TABLES.length, 36);
+  assert.equal(BPH_TABLES.length, 39);
 });
 
 test('rejects unsafe PostgreSQL identifiers', () => {
@@ -123,4 +123,46 @@ test('translates table-qualified column references inside ON CONFLICT DO UPDATE'
   });
   assert.ok(translated.includes('INSERT INTO "bph_consultoria"."bph_monthly_entries"'));
   assert.ok(translated.includes('ELSE "bph_monthly_entries".source END'));
+});
+
+test('translates ON CONFLICT(goal_id, year, month) DO UPDATE and datetime(now) in UPDATE statements', () => {
+  const upsertGoalProgressSql = `
+    INSERT INTO goal_monthly_progress (goal_id, company_id, year, month, value, notes, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(goal_id, year, month)
+    DO UPDATE SET value = excluded.value, notes = excluded.notes, updated_by = excluded.updated_by, updated_at = datetime('now')
+  `;
+  const translatedUpsert = translateSqliteToPostgres(upsertGoalProgressSql, {
+    schema: 'bph_consultoria',
+    tablePrefix: 'bph_',
+    autoReturningId: true,
+  });
+  assert.ok(translatedUpsert.includes('INSERT INTO "bph_consultoria"."bph_goal_monthly_progress"'));
+  assert.ok(translatedUpsert.includes('ON CONFLICT(goal_id, year, month)'));
+  assert.ok(translatedUpsert.includes('DO UPDATE SET value = excluded.value'));
+  assert.equal(
+    (translatedUpsert.match(/TO_CHAR\(NOW\(\) AT TIME ZONE 'UTC'/g) || []).length,
+    2
+  );
+
+  const updateGoalSql = `UPDATE goals SET current_value = ?, status = ?, updated_at = datetime('now') WHERE id = ? AND company_id = ?`;
+  const translatedUpdate = translateSqliteToPostgres(updateGoalSql, {
+    schema: 'bph_consultoria',
+    tablePrefix: 'bph_',
+  });
+  assert.ok(translatedUpdate.includes('UPDATE "bph_consultoria"."bph_goals"'));
+  assert.ok(translatedUpdate.includes(`updated_at = (TO_CHAR(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS'))`));
+  assert.ok(translatedUpdate.includes('WHERE id = $3 AND company_id = $4'));
+});
+
+test('translates ALTER TABLE ADD COLUMN for additive Postgres schema migrations', () => {
+  const alterSql = `ALTER TABLE goals ADD COLUMN target_action_id INTEGER DEFAULT NULL`;
+  const translated = translateSqliteToPostgres(alterSql, {
+    schema: 'bph_consultoria',
+    tablePrefix: 'bph_',
+  });
+  assert.equal(
+    translated,
+    `ALTER TABLE "bph_consultoria"."bph_goals" ADD COLUMN target_action_id INTEGER DEFAULT NULL`
+  );
 });

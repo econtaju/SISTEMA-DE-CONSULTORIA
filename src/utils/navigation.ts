@@ -157,6 +157,7 @@ export const MODULE_PATHS: Record<NavModule, string> = {
   actions: '/planos-de-acao',
   meetings: '/acompanhamentos',
   reports: '/relatorios',
+  integrations: '/integracoes-ia',
   settings: '/configuracoes',
   mindmap: '/mapa-mental',
   // Legacy modules preserved behind feature flags
@@ -186,6 +187,13 @@ const CORE_NAV_ITEMS: NavItemSpec[] = [
   { key: 'meetings', label: 'Acompanhamentos', section: 'REUNIÕES', path: '/acompanhamentos' },
   { key: 'reports', label: 'Relatórios', section: 'REUNIÕES', path: '/relatorios' },
 ];
+
+export const FOOTER_INTEGRATIONS_ITEM: NavItemSpec = {
+  key: 'integrations',
+  label: 'Integrações e IA',
+  section: 'CONFIGURAÇÕES',
+  path: '/integracoes-ia',
+};
 
 export const FOOTER_SETTINGS_ITEM: NavItemSpec = {
   key: 'settings',
@@ -341,6 +349,10 @@ const PATH_TO_TARGET: Record<string, { module: NavModule; diagnosticsView?: Diag
 
   '/relatorios': { module: 'reports' },
   '/reports': { module: 'reports' },
+
+  '/integracoes-ia': { module: 'integrations' },
+  '/integracoes': { module: 'integrations' },
+  '/integrations': { module: 'integrations' },
 
   '/configuracoes': { module: 'settings' },
   '/settings': { module: 'settings' },

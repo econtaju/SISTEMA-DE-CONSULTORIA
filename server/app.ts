@@ -61,8 +61,8 @@ export function createApiApp() {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-API-Key, Idempotency-Key, Mcp-Session-Id, Accept');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Mcp-Session-Id');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
         return;

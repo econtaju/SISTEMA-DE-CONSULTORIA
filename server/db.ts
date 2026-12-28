@@ -567,6 +567,64 @@ export async function initializeDatabase(): Promise<void> {
     );
 
     CREATE INDEX IF NOT EXISTS idx_company_responsibles_company ON company_responsibles(company_id, is_active);
+
+    -- Plataforma Operável por IA: Integrações Externas (API, MCP, CLI) com permissões granulares
+    CREATE TABLE IF NOT EXISTS ai_integrations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      application TEXT NOT NULL DEFAULT 'custom',
+      description TEXT DEFAULT '',
+      token_prefix TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'active',
+      allowed_company_ids_json TEXT NOT NULL DEFAULT '[]',
+      allow_all_companies INTEGER NOT NULL DEFAULT 0,
+      permissions_json TEXT NOT NULL DEFAULT '{}',
+      rate_limit_per_min INTEGER NOT NULL DEFAULT 120,
+      expires_at TEXT DEFAULT NULL,
+      last_used_at TEXT DEFAULT NULL,
+      created_by_name TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_integrations_owner ON ai_integrations(owner_id, status);
+
+    -- Logs de auditoria detalhados para operações de IA (API v1, MCP e CLI)
+    CREATE TABLE IF NOT EXISTS ai_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      integration_id INTEGER DEFAULT NULL REFERENCES ai_integrations(id) ON DELETE SET NULL,
+      integration_name TEXT DEFAULT '',
+      actor_name TEXT DEFAULT '',
+      channel TEXT NOT NULL DEFAULT 'api',
+      company_id INTEGER DEFAULT NULL,
+      tool_name TEXT DEFAULT '',
+      module TEXT NOT NULL DEFAULT 'system',
+      operation TEXT NOT NULL,
+      record_ref TEXT DEFAULT '',
+      changes_json TEXT NOT NULL DEFAULT '{}',
+      result_summary TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'success',
+      error_message TEXT DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_audit_owner_date ON ai_audit_logs(owner_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_audit_company ON ai_audit_logs(company_id, created_at);
+
+    -- Controle de idempotência para operações de escrita na API v1
+    CREATE TABLE IF NOT EXISTS ai_idempotency_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      idempotency_key TEXT NOT NULL,
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      status_code INTEGER NOT NULL DEFAULT 200,
+      response_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(owner_id, idempotency_key, method, path)
+    );
   `);
 
   // Safe non-destructive column migrations for existing databases

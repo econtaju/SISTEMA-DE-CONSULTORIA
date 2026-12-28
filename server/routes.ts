@@ -1,6 +1,8 @@
 import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { logAudit, recalculateCompanyFormulas } from './db.ts';
+import { aiApiV1Router } from './aiApiV1Routes.ts';
+import { mcpRouter } from './mcpServerRoutes.ts';
 
 type DbRow = Record<string, unknown>;
 import {
@@ -98,6 +100,19 @@ function safeJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
+function parsePositiveIntParam(
+  raw: string | string[] | undefined,
+  res: Response,
+  label = 'registro'
+): number | null {
+  const n = Number(Array.isArray(raw) ? raw[0] : raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    res.status(400).json({ error: `ID de ${label} inválido.` });
+    return null;
+  }
+  return n;
+}
+
 async function parseCompanyId(req: AuthRequest, res: Response): Promise<number | null> {
   const companyId = Number(req.params.companyId);
   if (!Number.isInteger(companyId) || companyId <= 0) {
@@ -109,6 +124,48 @@ async function parseCompanyId(req: AuthRequest, res: Response): Promise<number |
     return null;
   }
   return companyId;
+}
+
+type CompanyScopedReferenceTable =
+  | 'strategic_objectives'
+  | 'indicators'
+  | 'goals'
+  | 'action_plans'
+  | 'diagnostics'
+  | 'meetings'
+  | 'company_responsibles';
+
+const SOFT_DELETE_REFERENCE_TABLES = new Set<CompanyScopedReferenceTable>([
+  'strategic_objectives',
+  'indicators',
+  'goals',
+  'action_plans',
+  'diagnostics',
+]);
+
+async function assertCompanyReferenceExists(
+  res: Response,
+  table: CompanyScopedReferenceTable,
+  id: number | null | undefined,
+  companyId: number,
+  errorMessage: string,
+  requireNotArchived = true
+): Promise<boolean> {
+  if (id == null) return true;
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: errorMessage });
+    return false;
+  }
+  const useArchivedFilter = requireNotArchived && SOFT_DELETE_REFERENCE_TABLES.has(table);
+  const sql = useArchivedFilter
+    ? `SELECT id FROM ${table} WHERE id = ? AND company_id = ? AND archived_at IS NULL`
+    : `SELECT id FROM ${table} WHERE id = ? AND company_id = ?`;
+  const row = await dataAdapter.queryOne<{ id: number }>(sql, [id, companyId]);
+  if (!row) {
+    res.status(400).json({ error: errorMessage });
+    return false;
+  }
+  return true;
 }
 
 function getClientIp(req: { ip?: string; headers?: Record<string, string | string[] | undefined> }): string {
@@ -163,8 +220,62 @@ const setupSchema = z.object({
 apiRouter.post(
   '/auth/setup',
   asyncHandler(async (req, res) => {
-    const existing = await dataAdapter.queryOne<{ c: number }>(`SELECT COUNT(*) as c FROM users`);
-    if (Number(existing?.c ?? 0) > 0) {
+    const parsed = setupSchema.safeParse(req.body);
+    const cleanEmail = parsed.success ? normalizeEmail(parsed.data.email) : '';
+
+    if (
+      parsed.success &&
+      env.singleUserMode &&
+      env.adminAllowedEmail &&
+      cleanEmail !== env.adminAllowedEmail
+    ) {
+      const existingCheck = await dataAdapter.queryOne<{ c: number }>(
+        `SELECT COUNT(*) as c FROM users`
+      );
+      if (Number(existingCheck?.c ?? 0) === 0) {
+        await recordAccessEventAndNotify({
+          requestType: 'blocked_setup',
+          requesterName: parsed.data.name,
+          requesterEmail: cleanEmail,
+          reason: 'Tentativa de cadastro inicial com e-mail diferente do ADMIN_ALLOWED_EMAIL configurado.',
+          ipAddress: getClientIp(req),
+          userAgent: String(req.headers['user-agent'] || ''),
+          requestOrigin: getRequestOrigin(req),
+        });
+        res.status(403).json({
+          error:
+            'Este e-mail não está autorizado para configurar o acesso administrativo. O administrador foi notificado.',
+        });
+        return;
+      }
+    }
+
+    const txResult = await dataAdapter.transaction(async (tx) => {
+      const existing = await tx.queryOne<{ c: number }>(`SELECT COUNT(*) as c FROM users`);
+      if (Number(existing?.c ?? 0) > 0) {
+        return { kind: 'already_initialized' as const };
+      }
+      if (!parsed.success) {
+        return {
+          kind: 'invalid' as const,
+          message: parsed.error.issues[0]?.message || 'Dados inválidos.',
+        };
+      }
+      const { name, password, recoveryPhrase, title } = parsed.data;
+      const result = await tx.execute(
+        `INSERT INTO users (name, email, password_hash, recovery_hash, role, title) VALUES (?, ?, ?, ?, 'ADMIN', ?)`,
+        [
+          name.trim(),
+          cleanEmail,
+          hashSecret(password),
+          hashSecret(recoveryPhrase.trim().toLowerCase()),
+          title?.trim() || 'Consultor Empresarial Sênior',
+        ]
+      );
+      return { kind: 'created' as const, userId: Number(result.lastInsertRowid) };
+    });
+
+    if (txResult.kind === 'already_initialized') {
       const attemptedEmail =
         typeof req.body?.email === 'string' && req.body.email.trim()
           ? req.body.email
@@ -185,44 +296,12 @@ apiRouter.post(
       return;
     }
 
-    const parsed = setupSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
+    if (txResult.kind === 'invalid') {
+      res.status(400).json({ error: txResult.message });
       return;
     }
 
-    const { name, email, password, recoveryPhrase, title } = parsed.data;
-    const cleanEmail = normalizeEmail(email);
-
-    if (env.singleUserMode && env.adminAllowedEmail && cleanEmail !== env.adminAllowedEmail) {
-      await recordAccessEventAndNotify({
-        requestType: 'blocked_setup',
-        requesterName: name,
-        requesterEmail: cleanEmail,
-        reason: 'Tentativa de cadastro inicial com e-mail diferente do ADMIN_ALLOWED_EMAIL configurado.',
-        ipAddress: getClientIp(req),
-        userAgent: String(req.headers['user-agent'] || ''),
-        requestOrigin: getRequestOrigin(req),
-      });
-      res.status(403).json({
-        error:
-          'Este e-mail não está autorizado para configurar o acesso administrativo. O administrador foi notificado.',
-      });
-      return;
-    }
-
-    const result = await dataAdapter.execute(
-      `INSERT INTO users (name, email, password_hash, recovery_hash, role, title) VALUES (?, ?, ?, ?, 'ADMIN', ?)`,
-      [
-        name.trim(),
-        cleanEmail,
-        hashSecret(password),
-        hashSecret(recoveryPhrase.trim().toLowerCase()),
-        title?.trim() || 'Consultor Empresarial Sênior',
-      ]
-    );
-
-    const userId = Number(result.lastInsertRowid);
+    const userId = txResult.userId;
     await seedOwnerDefaults(userId);
     const user = (await getUserById(userId))!;
     const token = createSessionToken(user.id, user.role);
@@ -288,7 +367,7 @@ apiRouter.post(
     if (env.singleUserMode) {
       const soleAdmin = await getSoleAdminUser();
       const isApproved =
-        row.role === 'CLIENT' ? await isEmailApprovedForAccess(cleanEmail) : false;
+        row.role !== 'ADMIN' ? await isEmailApprovedForAccess(cleanEmail) : false;
       const accessDecision = evaluateSingleUserAccess({
         singleUserMode: env.singleUserMode,
         configuredAllowedEmail: env.adminAllowedEmail,
@@ -463,6 +542,8 @@ apiRouter.put(
 
 // Public access request endpoint (does not require login)
 apiRouter.use(accessControlPublicRouter);
+apiRouter.use(aiApiV1Router);
+apiRouter.use(mcpRouter);
 
 // =============================
 // CLIENT PORTAL (READ-ONLY)
@@ -472,8 +553,9 @@ apiRouter.use(clientPortalReadRouter);
 // Strict RBAC barrier: every route below requires a consultant/admin account (CLIENT receives 403)
 apiRouter.use(requireAuth, requireConsultant);
 
-// Master-only security notifications & access requests review
-apiRouter.use(requireMasterAdmin, accessControlAdminRouter);
+// Master-only security notifications, access requests review, and backups/readiness
+apiRouter.use('/admin', requireMasterAdmin);
+apiRouter.use(accessControlAdminRouter);
 
 // Consultant routes for Client Dashboard builder & Client User access management
 apiRouter.use(clientDashboardAdminRouter);
@@ -484,8 +566,8 @@ apiRouter.use(phase3Router);
 // Consultant routes for Company Responsibles & OKR Cascade
 apiRouter.use(okrRouter);
 
-// Master-only routes for Phase 4 backups & production readiness
-apiRouter.use(requireMasterAdmin, backupRouter);
+// Master-only routes for Phase 4 backups & production readiness (scoped under /admin/*)
+apiRouter.use(backupRouter);
 
 // =============================
 // PORTFOLIO OVERVIEW
@@ -890,6 +972,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasField = (k: string) => Object.prototype.hasOwnProperty.call(rawBody, k);
     const parsed = companySchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
@@ -908,27 +992,33 @@ apiRouter.put(
         status = ?, usar_bsc = ?, mission = ?, vision = ?, values_text = ?
        WHERE id = ? AND owner_id = ?`,
       [
-        d.legalName !== undefined ? d.legalName.trim() : (current.legal_name as string),
-        d.tradeName !== undefined ? d.tradeName.trim() : (current.trade_name as string),
-        d.cnpj !== undefined ? d.cnpj.trim() : (current.cnpj as string),
-        d.logoUrl !== undefined ? d.logoUrl.trim() : (current.logo_url as string),
-        d.segment !== undefined ? d.segment.trim() : (current.segment as string),
-        d.taxRegime ?? (current.tax_regime as string),
-        d.contactName !== undefined ? d.contactName.trim() : (current.contact_name as string),
-        d.phone !== undefined ? d.phone.trim() : (current.phone as string),
-        d.email !== undefined ? d.email.trim() : (current.email as string),
-        d.city !== undefined ? d.city.trim() : (current.city as string),
-        d.state !== undefined ? d.state.trim().toUpperCase() : (current.state as string),
-        d.consultingStartDate ?? (current.consulting_start_date as string),
-        d.consultingTypes ? JSON.stringify(d.consultingTypes) : (current.consulting_types_json as string),
-        d.monitoringFrequency ?? (current.monitoring_frequency as string),
-        d.description !== undefined ? d.description.trim() : (current.description as string),
-        d.notes !== undefined ? d.notes.trim() : (current.notes as string),
-        d.status ?? (current.status as string),
-        d.usarBsc !== undefined ? (d.usarBsc ? 1 : 0) : Number(current.usar_bsc ?? 0),
-        d.mission ?? (current.mission as string),
-        d.vision ?? (current.vision as string),
-        d.valuesText ?? (current.values_text as string),
+        hasField('legalName') && d.legalName !== undefined ? d.legalName.trim() : (current.legal_name as string),
+        hasField('tradeName') && d.tradeName !== undefined ? d.tradeName.trim() : (current.trade_name as string),
+        hasField('cnpj') && d.cnpj !== undefined ? d.cnpj.trim() : (current.cnpj as string),
+        hasField('logoUrl') && d.logoUrl !== undefined ? d.logoUrl.trim() : (current.logo_url as string),
+        hasField('segment') && d.segment !== undefined ? d.segment.trim() : (current.segment as string),
+        hasField('taxRegime') && d.taxRegime !== undefined ? d.taxRegime : (current.tax_regime as string),
+        hasField('contactName') && d.contactName !== undefined ? d.contactName.trim() : (current.contact_name as string),
+        hasField('phone') && d.phone !== undefined ? d.phone.trim() : (current.phone as string),
+        hasField('email') && d.email !== undefined ? d.email.trim() : (current.email as string),
+        hasField('city') && d.city !== undefined ? d.city.trim() : (current.city as string),
+        hasField('state') && d.state !== undefined ? d.state.trim().toUpperCase() : (current.state as string),
+        hasField('consultingStartDate') && d.consultingStartDate !== undefined
+          ? d.consultingStartDate
+          : (current.consulting_start_date as string),
+        hasField('consultingTypes') && d.consultingTypes !== undefined
+          ? JSON.stringify(d.consultingTypes)
+          : (current.consulting_types_json as string),
+        hasField('monitoringFrequency') && d.monitoringFrequency !== undefined
+          ? d.monitoringFrequency
+          : (current.monitoring_frequency as string),
+        hasField('description') && d.description !== undefined ? d.description.trim() : (current.description as string),
+        hasField('notes') && d.notes !== undefined ? d.notes.trim() : (current.notes as string),
+        hasField('status') && d.status !== undefined ? d.status : (current.status as string),
+        hasField('usarBsc') && d.usarBsc !== undefined ? (d.usarBsc ? 1 : 0) : Number(current.usar_bsc ?? 0),
+        hasField('mission') && d.mission !== undefined ? d.mission : (current.mission as string),
+        hasField('vision') && d.vision !== undefined ? d.vision : (current.vision as string),
+        hasField('valuesText') && d.valuesText !== undefined ? d.valuesText : (current.values_text as string),
         companyId,
         req.user!.id,
       ]
@@ -1196,22 +1286,51 @@ apiRouter.post(
       return;
     }
     const d = parsed.data;
-    let code = d.code ? slugCode(d.code) : slugCode(d.name);
-    // Ensure unique code within company
-    const existingCodes = await dataAdapter.queryAll<{
+    if (
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        d.objectiveId,
+        companyId,
+        'Objetivo estratégico não encontrado para esta empresa.'
+      ))
+    ) {
+      return;
+    }
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasExplicitCode =
+      Object.prototype.hasOwnProperty.call(rawBody, 'code') &&
+      typeof d.code === 'string' &&
+      d.code.trim().length > 0;
+    const baseCode = hasExplicitCode ? slugCode(d.code!) : slugCode(d.name);
+    // Ensure unique code across ALL company indicators (including archived, due to UNIQUE(company_id, code))
+    const allCompanyIndicators = await dataAdapter.queryAll<{
       code: string;
       formula: string;
       type: string;
-    }>(`SELECT code, formula, type FROM indicators WHERE company_id = ? AND archived_at IS NULL`, [
+      archived_at: string | null;
+    }>(`SELECT code, formula, type, archived_at FROM indicators WHERE company_id = ?`, [
       companyId,
     ]);
-    const codeSet = new Set(existingCodes.map((x) => x.code));
-    if (codeSet.has(code)) {
-      code = `${code}_${Math.floor(Math.random() * 90 + 10)}`;
+    const allCodeSet = new Set(allCompanyIndicators.map((x) => x.code));
+    const activeCodes = allCompanyIndicators.filter((x) => x.archived_at == null);
+    let code = baseCode;
+    if (hasExplicitCode && allCodeSet.has(code)) {
+      res.status(409).json({
+        error: 'Já existe um indicador (ativo ou arquivado) com este código nesta empresa.',
+      });
+      return;
+    }
+    if (!hasExplicitCode && allCodeSet.has(code)) {
+      let suffix = 2;
+      while (allCodeSet.has(`${baseCode}_${suffix}`)) {
+        suffix += 1;
+      }
+      code = `${baseCode}_${suffix}`;
     }
 
     if (d.type !== 'manual' && d.formula.trim()) {
-      const check = validateFormula(code, d.formula, existingCodes);
+      const check = validateFormula(code, d.formula, activeCodes);
       if (!check.valid) {
         res.status(400).json({ error: check.error });
         return;
@@ -1291,11 +1410,12 @@ apiRouter.post(
       res.status(400).json({ error: 'Selecione ao menos um indicador da biblioteca.' });
       return;
     }
-    const existingRows = await dataAdapter.queryAll<{ code: string }>(
-      `SELECT code FROM indicators WHERE company_id = ? AND archived_at IS NULL`,
-      [companyId]
-    );
-    const existing = new Set(existingRows.map((r) => r.code));
+    const existingRows = await dataAdapter.queryAll<{
+      id: number;
+      code: string;
+      archived_at: string | null;
+    }>(`SELECT id, code, archived_at FROM indicators WHERE company_id = ?`, [companyId]);
+    const existingByCode = new Map(existingRows.map((r) => [r.code, r]));
     const maxSortRow = await dataAdapter.queryOne<{ m: number }>(
       `SELECT COALESCE(MAX(sort_order), 0) as m FROM indicators WHERE company_id = ?`,
       [companyId]
@@ -1308,30 +1428,60 @@ apiRouter.post(
         unit, type, formula, aggregation, frequency, source, direction, decimals, status, sort_order
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'mensal', ?, ?, ?, 'ativo', ?)
     `;
+    const reactivateSql = `
+      UPDATE indicators SET
+        name = ?, description = ?, category = ?, department = ?, perspective = ?,
+        unit = ?, type = ?, formula = ?, aggregation = ?, frequency = 'mensal',
+        source = ?, direction = ?, decimals = ?, status = 'ativo', archived_at = NULL, sort_order = ?
+      WHERE id = ? AND company_id = ?
+    `;
 
     let added = 0;
     for (const code of codes) {
-      if (existing.has(code)) continue;
+      const existing = existingByCode.get(code);
+      if (existing && existing.archived_at == null) continue;
       const spec = PREDEFINED_INDICATORS.find((p) => p.code === code);
       if (!spec) continue;
       maxSort++;
-      await dataAdapter.execute(insSql, [
-        companyId,
-        spec.code,
-        spec.name,
-        spec.description,
-        spec.category,
-        spec.department,
-        spec.perspective,
-        spec.unit,
-        spec.type,
-        spec.formula,
-        spec.aggregation,
-        spec.source,
-        spec.direction,
-        spec.decimals,
-        maxSort,
-      ]);
+      if (existing && existing.archived_at != null) {
+        await dataAdapter.execute(reactivateSql, [
+          spec.name,
+          spec.description,
+          spec.category,
+          spec.department,
+          spec.perspective,
+          spec.unit,
+          spec.type,
+          spec.formula,
+          spec.aggregation,
+          spec.source,
+          spec.direction,
+          spec.decimals,
+          maxSort,
+          Number(existing.id),
+          companyId,
+        ]);
+        existingByCode.set(code, { id: Number(existing.id), code, archived_at: null });
+      } else {
+        const insRes = await dataAdapter.execute(insSql, [
+          companyId,
+          spec.code,
+          spec.name,
+          spec.description,
+          spec.category,
+          spec.department,
+          spec.perspective,
+          spec.unit,
+          spec.type,
+          spec.formula,
+          spec.aggregation,
+          spec.source,
+          spec.direction,
+          spec.decimals,
+          maxSort,
+        ]);
+        existingByCode.set(code, { id: Number(insRes.lastInsertRowid), code, archived_at: null });
+      }
       added++;
     }
     if (added > 0) {
@@ -1358,7 +1508,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const indicatorId = Number(req.params.indicatorId);
+    const indicatorId = parsePositiveIntParam(req.params.indicatorId, res, 'indicador');
+    if (!indicatorId) return;
     const current = await dataAdapter.queryOne<DbRow>(
       `SELECT * FROM indicators WHERE id = ? AND company_id = ?`,
       [indicatorId, companyId]
@@ -1368,12 +1519,30 @@ apiRouter.put(
       return;
     }
 
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasField = (k: string) => Object.prototype.hasOwnProperty.call(rawBody, k);
+
     const parsed = indicatorSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
       return;
     }
     const d = parsed.data;
+    const prevObjectiveId = current.objective_id != null ? Number(current.objective_id) : null;
+    if (
+      hasField('objectiveId') &&
+      d.objectiveId != null &&
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        d.objectiveId,
+        companyId,
+        'Objetivo estratégico não encontrado para esta empresa.',
+        d.objectiveId !== prevObjectiveId
+      ))
+    ) {
+      return;
+    }
     const nextFormula = (d.formula ?? String(current.formula || '')).trim();
     const nextType = d.type ?? String(current.type);
 
@@ -1429,7 +1598,7 @@ apiRouter.put(
     );
 
     // Keep linked active metric Goals synchronized with Indicator target (single source of truth)
-    // Never overwrite activity-driven goals
+    // Never overwrite activity-driven goals or percentage/task goals (target_percent, task_indicator)
     if (d.targetValue !== undefined && d.targetValue !== null && Number.isFinite(d.targetValue)) {
       const linkedGoals = await dataAdapter.queryAll<{
         id: number;
@@ -1440,11 +1609,13 @@ apiRouter.put(
         range_max: number | null;
         direction: 'higher_better' | 'lower_better' | 'target_range';
         progress_source: string | null;
+        goal_type: string | null;
       }>(
-        `SELECT id, initial_value, current_value, target_value, range_min, range_max, direction, progress_source
+        `SELECT id, initial_value, current_value, target_value, range_min, range_max, direction, progress_source, goal_type
          FROM goals
          WHERE company_id = ? AND indicator_id = ? AND archived_at IS NULL
-           AND (progress_source IS NULL OR progress_source != 'activities')`,
+           AND (progress_source IS NULL OR progress_source != 'activities')
+           AND (goal_type IS NULL OR goal_type NOT IN ('target_percent', 'task_indicator'))`,
         [companyId, indicatorId]
       );
 
@@ -1503,7 +1674,8 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const indicatorId = Number(req.params.indicatorId);
+    const indicatorId = parsePositiveIntParam(req.params.indicatorId, res, 'indicador');
+    if (!indicatorId) return;
     await dataAdapter.execute(
       `UPDATE indicators SET archived_at = datetime('now'), status = 'inativo' WHERE id = ? AND company_id = ?`,
       [indicatorId, companyId]
@@ -1612,6 +1784,7 @@ apiRouter.post(
     `;
 
     let savedCount = 0;
+    let hasNullValueUpdate = false;
     await dataAdapter.transaction(async (tx) => {
       for (const item of parsed.data.entries) {
         const ind = indMap.get(item.indicatorId);
@@ -1619,6 +1792,7 @@ apiRouter.post(
         if (ind.type === 'calculated' && ind.formula.trim()) {
           continue; // Locked calculated indicator
         }
+        if (item.value === null) hasNullValueUpdate = true;
         const prev = await tx.queryOne<{ value: number | null }>(
           `SELECT value FROM monthly_entries WHERE company_id = ? AND indicator_id = ? AND year = ? AND month = ?`,
           [companyId, item.indicatorId, item.year, item.month]
@@ -1651,7 +1825,7 @@ apiRouter.post(
     if (affectedYears.size > 0) {
       await recalculateCompanyFormulas(companyId, Array.from(affectedYears));
       // Also sync goals linked to indicators with latest month value
-      await syncCompanyGoalsFromEntries(companyId);
+      await syncCompanyGoalsFromEntries(companyId, hasNullValueUpdate);
       await recomputeOkrCascadeForCompany(companyId);
       await logAudit(
         req.user!.id,
@@ -1730,7 +1904,8 @@ apiRouter.get(
 async function recomputeGoalSummary(
   goalId: number,
   companyId: number,
-  executor: QueryExecutor = dataAdapter
+  executor: QueryExecutor = dataAdapter,
+  clearIfEmpty = false
 ): Promise<{ currentValue: number | null; status: string } | null> {
   const g = await executor.queryOne<{
     id: number;
@@ -1744,6 +1919,7 @@ async function recomputeGoalSummary(
     tracking_mode: string;
     direction: 'higher_better' | 'lower_better' | 'target_range';
     progress_source?: string | null;
+    goal_type?: string | null;
     status?: string;
   }>(`SELECT * FROM goals WHERE id = ? AND company_id = ?`, [goalId, companyId]);
   if (!g) return null;
@@ -1753,6 +1929,19 @@ async function recomputeGoalSummary(
       currentValue: g.current_value === null ? null : Number(g.current_value),
       status: String(g.status || 'no_prazo'),
     };
+  }
+
+  if (g.goal_type === 'target_percent') {
+    const linkedCnt = await executor.queryOne<{ c: number }>(
+      `SELECT COUNT(*) as c FROM action_plans WHERE goal_id = ? AND company_id = ? AND archived_at IS NULL`,
+      [goalId, companyId]
+    );
+    if (Number(linkedCnt?.c ?? 0) > 0) {
+      return {
+        currentValue: g.current_value === null ? null : Number(g.current_value),
+        status: String(g.status || 'no_prazo'),
+      };
+    }
   }
 
   const manualRows = await executor.queryAll<{ year: number; month: number; value: number }>(
@@ -1804,6 +1993,16 @@ async function recomputeGoalSummary(
       : ordered;
 
   if (activePoints.length === 0) {
+    if (clearIfEmpty) {
+      await executor.execute(
+        `UPDATE goals SET current_value = NULL, status = 'atencao', updated_at = datetime('now') WHERE id = ? AND company_id = ?`,
+        [goalId, companyId]
+      );
+      return {
+        currentValue: null,
+        status: 'atencao',
+      };
+    }
     return {
       currentValue: g.current_value === null ? null : Number(g.current_value),
       status: 'atencao',
@@ -1839,7 +2038,7 @@ async function recomputeGoalSummary(
   return { currentValue: computedCurrent, status: prog.status };
 }
 
-async function syncCompanyGoalsFromEntries(companyId: number): Promise<void> {
+async function syncCompanyGoalsFromEntries(companyId: number, clearIfEmpty = false): Promise<void> {
   const goals = await dataAdapter.queryAll<{ id: number }>(
     `SELECT id FROM goals
      WHERE company_id = ? AND archived_at IS NULL
@@ -1849,7 +2048,7 @@ async function syncCompanyGoalsFromEntries(companyId: number): Promise<void> {
   );
 
   for (const g of goals) {
-    await recomputeGoalSummary(Number(g.id), companyId);
+    await recomputeGoalSummary(Number(g.id), companyId, dataAdapter, clearIfEmpty);
   }
 }
 
@@ -1923,7 +2122,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const dashboardId = Number(req.params.dashboardId);
+    const dashboardId = parsePositiveIntParam(req.params.dashboardId, res, 'dashboard');
+    if (!dashboardId) return;
     const current = await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM dashboards WHERE id = ? AND company_id = ?`,
       [dashboardId, companyId]
@@ -1970,7 +2170,8 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const dashboardId = Number(req.params.dashboardId);
+    const dashboardId = parsePositiveIntParam(req.params.dashboardId, res, 'dashboard');
+    if (!dashboardId) return;
     await dataAdapter.execute(`DELETE FROM dashboards WHERE id = ? AND company_id = ?`, [
       dashboardId,
       companyId,
@@ -1986,6 +2187,8 @@ apiRouter.post(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const dashboardId = parsePositiveIntParam(req.params.dashboardId, res, 'dashboard');
+    if (!dashboardId) return;
     const targetCompanyId = Number(req.body?.targetCompanyId);
     if (!Number.isInteger(targetCompanyId) || !(await assertCompanyOwnership(targetCompanyId, req.user!.id))) {
       res.status(403).json({ error: 'Empresa de destino inválida.' });
@@ -1993,7 +2196,7 @@ apiRouter.post(
     }
     const sourceDash = await dataAdapter.queryOne<DbRow>(
       `SELECT * FROM dashboards WHERE id = ? AND company_id = ?`,
-      [Number(req.params.dashboardId), companyId]
+      [dashboardId, companyId]
     );
     if (!sourceDash) {
       res.status(404).json({ error: 'Dashboard de origem não encontrado.' });
@@ -2123,6 +2326,17 @@ apiRouter.post(
       return;
     }
     const d = parsed.data;
+    if (
+      !(await assertCompanyReferenceExists(
+        res,
+        'indicators',
+        d.indicatorId,
+        companyId,
+        'Indicador não encontrado para esta empresa.'
+      ))
+    ) {
+      return;
+    }
     const r = await dataAdapter.execute(
       `INSERT INTO diagnostics (
         company_id, title, description, kind, area, perspective, cause,
@@ -2165,7 +2379,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const id = Number(req.params.id);
+    const id = parsePositiveIntParam(req.params.id, res, 'diagnóstico');
+    if (!id) return;
     const current = await dataAdapter.queryOne<DbRow>(
       `SELECT * FROM diagnostics WHERE id = ? AND company_id = ?`,
       [id, companyId]
@@ -2174,12 +2389,29 @@ apiRouter.put(
       res.status(404).json({ error: 'Diagnóstico não encontrado.' });
       return;
     }
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasField = (k: string) => Object.prototype.hasOwnProperty.call(rawBody, k);
     const parsed = diagnosticSchema.partial().safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
       return;
     }
     const d = parsed.data;
+    const prevIndicatorId = current.indicator_id != null ? Number(current.indicator_id) : null;
+    if (
+      hasField('indicatorId') &&
+      d.indicatorId != null &&
+      !(await assertCompanyReferenceExists(
+        res,
+        'indicators',
+        d.indicatorId,
+        companyId,
+        'Indicador não encontrado para esta empresa.',
+        d.indicatorId !== prevIndicatorId
+      ))
+    ) {
+      return;
+    }
     await dataAdapter.execute(
       `UPDATE diagnostics SET
         title = ?, description = ?, kind = ?, area = ?, perspective = ?, cause = ?,
@@ -2221,9 +2453,11 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const id = parsePositiveIntParam(req.params.id, res, 'diagnóstico');
+    if (!id) return;
     await dataAdapter.execute(
       `UPDATE diagnostics SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
-      [Number(req.params.id), companyId]
+      [id, companyId]
     );
     res.json({ ok: true });
   })
@@ -2776,7 +3010,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const mapId = Number(req.params.mapId);
+    const mapId = parsePositiveIntParam(req.params.mapId, res, 'mapa mental');
+    if (!mapId) return;
     const existing = await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM mind_maps WHERE id = ? AND company_id = ? AND archived_at IS NULL`,
       [mapId, companyId]
@@ -2820,7 +3055,8 @@ apiRouter.post(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const mapId = Number(req.params.mapId);
+    const mapId = parsePositiveIntParam(req.params.mapId, res, 'mapa mental');
+    if (!mapId) return;
     const orig = await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM mind_maps WHERE id = ? AND company_id = ? AND archived_at IS NULL`,
       [mapId, companyId]
@@ -2861,7 +3097,8 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const mapId = Number(req.params.mapId);
+    const mapId = parsePositiveIntParam(req.params.mapId, res, 'mapa mental');
+    if (!mapId) return;
     await dataAdapter.execute(
       `UPDATE mind_maps SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
       [mapId, companyId]
@@ -2877,7 +3114,8 @@ apiRouter.get(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const mapId = Number(req.params.mapId);
+    const mapId = parsePositiveIntParam(req.params.mapId, res, 'mapa mental');
+    if (!mapId) return;
     const rows = await dataAdapter.queryAll<Record<string, unknown>>(
       `SELECT * FROM mind_map_versions WHERE mind_map_id = ? AND company_id = ? ORDER BY id DESC LIMIT 30`,
       [mapId, companyId]
@@ -2903,7 +3141,8 @@ apiRouter.post(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const mapId = Number(req.params.mapId);
+    const mapId = parsePositiveIntParam(req.params.mapId, res, 'mapa mental');
+    if (!mapId) return;
     const mapRow = await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM mind_maps WHERE id = ? AND company_id = ? AND archived_at IS NULL`,
       [mapId, companyId]
@@ -2965,7 +3204,8 @@ apiRouter.post(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const mapId = Number(req.params.mapId);
+    const mapId = parsePositiveIntParam(req.params.mapId, res, 'mapa mental');
+    if (!mapId) return;
     const mapRow = await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM mind_maps WHERE id = ? AND company_id = ? AND archived_at IS NULL`,
       [mapId, companyId]
@@ -2982,10 +3222,48 @@ apiRouter.post(
     }
 
     const { targetType, perspective: defaultPersp, objectiveId, indicatorId, items } = parsed.data;
+    if (
+      ['indicator', 'goal', 'action_plan', 'initiative'].includes(targetType) &&
+      objectiveId != null &&
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        objectiveId,
+        companyId,
+        'Objetivo estratégico não encontrado para esta empresa.'
+      ))
+    ) {
+      return;
+    }
+    if (
+      ['goal', 'action_plan'].includes(targetType) &&
+      indicatorId != null &&
+      !(await assertCompanyReferenceExists(
+        res,
+        'indicators',
+        indicatorId,
+        companyId,
+        'Indicador não encontrado para esta empresa.'
+      ))
+    ) {
+      return;
+    }
     const nodes = safeJson<Record<string, unknown>[]>(mapRow.nodes_json, []);
     const createdIds: { nodeId: string; entityId: number; targetType: string }[] = [];
     const today = new Date().toISOString().slice(0, 10);
     const defaultDue = `${new Date().getFullYear()}-12-31`;
+
+    const existingIndicatorCodes =
+      targetType === 'indicator'
+        ? new Set(
+            (
+              await dataAdapter.queryAll<{ code: string }>(
+                `SELECT code FROM indicators WHERE company_id = ?`,
+                [companyId]
+              )
+            ).map((row) => row.code)
+          )
+        : new Set<string>();
 
     for (const item of items) {
       const persp = item.perspective || defaultPersp || 'processos';
@@ -3060,7 +3338,15 @@ apiRouter.post(
             .replace(/[^A-Z0-9]+/g, '_')
             .replace(/^_|_$/g, '')
             .slice(0, 18) || 'IND_MM';
-        const uniqueCode = `${baseCode}_${Date.now().toString().slice(-4)}`;
+        let uniqueCode = `${baseCode}_MM`;
+        if (existingIndicatorCodes.has(uniqueCode)) {
+          let suffix = 2;
+          while (existingIndicatorCodes.has(`${baseCode}_MM_${suffix}`)) {
+            suffix += 1;
+          }
+          uniqueCode = `${baseCode}_MM_${suffix}`;
+        }
+        existingIndicatorCodes.add(uniqueCode);
         const r = await dataAdapter.execute(
           `INSERT INTO indicators (
             company_id, code, name, description, category, department, perspective,
@@ -3300,7 +3586,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const id = Number(req.params.id);
+    const id = parsePositiveIntParam(req.params.id, res, 'cenário');
+    if (!id) return;
     const existing = await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM simulation_scenarios WHERE id = ? AND company_id = ? AND archived_at IS NULL`,
       [id, companyId]
@@ -3358,7 +3645,8 @@ apiRouter.post(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const id = Number(req.params.id);
+    const id = parsePositiveIntParam(req.params.id, res, 'cenário');
+    if (!id) return;
     const orig = await dataAdapter.queryOne<Record<string, unknown>>(
       `SELECT * FROM simulation_scenarios WHERE id = ? AND company_id = ? AND archived_at IS NULL`,
       [id, companyId]
@@ -3408,7 +3696,8 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const id = Number(req.params.id);
+    const id = parsePositiveIntParam(req.params.id, res, 'cenário');
+    if (!id) return;
     await dataAdapter.execute(
       `UPDATE simulation_scenarios SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
       [id, companyId]
@@ -3420,6 +3709,7 @@ apiRouter.delete(
 // Explicit transformation of Simulation Scenario into Objectives, Goals & Action Plans (NEVER alters monthly_entries!)
 const transformScenarioPlanSchema = z.object({
   scenarioName: z.string().min(1).max(160),
+  objectiveId: z.number().int().positive().nullable().optional(),
   objectives: z
     .array(
       z.object({
@@ -3466,13 +3756,67 @@ apiRouter.post(
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
     const scenarioId = Number(req.params.id);
+    if (!Number.isInteger(scenarioId) || scenarioId < 0) {
+      res.status(400).json({ error: 'ID de cenário inválido.' });
+      return;
+    }
+    if (scenarioId > 0) {
+      const scenarioRow = await dataAdapter.queryOne<{ id: number }>(
+        `SELECT id FROM simulation_scenarios WHERE id = ? AND company_id = ? AND archived_at IS NULL`,
+        [scenarioId, companyId]
+      );
+      if (!scenarioRow) {
+        res.status(404).json({ error: 'Cenário de simulação não encontrado para esta empresa.' });
+        return;
+      }
+    }
     const parsed = transformScenarioPlanSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Dados inválidos.' });
       return;
     }
 
-    const { scenarioName, objectives = [], goals = [], actions = [] } = parsed.data;
+    const { scenarioName, objectiveId, objectives = [], goals = [], actions = [] } = parsed.data;
+    if (
+      objectiveId != null &&
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        objectiveId,
+        companyId,
+        'Objetivo estratégico não encontrado para esta empresa.'
+      ))
+    ) {
+      return;
+    }
+    for (const g of goals) {
+      if (
+        g.indicatorId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'indicators',
+          g.indicatorId,
+          companyId,
+          'Indicador da meta não encontrado para esta empresa.'
+        ))
+      ) {
+        return;
+      }
+    }
+    for (const act of actions) {
+      if (
+        act.indicatorId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'indicators',
+          act.indicatorId,
+          companyId,
+          'Indicador do plano de ação não encontrado para esta empresa.'
+        ))
+      ) {
+        return;
+      }
+    }
     const today = new Date().toISOString().slice(0, 10);
     const defaultDue = `${new Date().getFullYear()}-12-31`;
 
@@ -3501,14 +3845,21 @@ apiRouter.post(
       createdObjectiveIds.push(Number(r.lastInsertRowid));
     }
 
-    const primaryObjectiveId = createdObjectiveIds[0] ?? null;
+    const primaryObjectiveId = createdObjectiveIds[0] ?? objectiveId ?? null;
 
     for (const g of goals) {
+      const direction = g.direction || 'higher_better';
+      const initialProg = calculateGoalProgress({
+        initialValue: g.initialValue,
+        currentValue: g.initialValue,
+        targetValue: g.targetValue,
+        direction,
+      });
       const r = await dataAdapter.execute(
         `INSERT INTO goals (
           company_id, name, objective_id, indicator_id, initial_value, current_value,
           target_value, tolerance_percent, start_date, due_date, owner_name, priority, direction, status, notes, scenario_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 10, ?, ?, ?, 'alta', ?, 'no_prazo', ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 10, ?, ?, ?, 'alta', ?, ?, ?, ?)`,
         [
           companyId,
           g.name.trim(),
@@ -3520,7 +3871,8 @@ apiRouter.post(
           today,
           g.dueDate || defaultDue,
           g.ownerName || 'Gestor',
-          g.direction || 'higher_better',
+          direction,
+          initialProg.status,
           g.notes || `Meta derivada do cenário "${scenarioName}"`,
           scenarioId > 0 ? scenarioId : null,
         ]
@@ -3671,6 +4023,9 @@ function normalizeGoalTypeConfig(input: {
   } else if (goalType === 'task_indicator') {
     progressSource = 'activities';
     targetPercent = null;
+    if (targetActionId != null) {
+      targetTaskCount = null;
+    }
     if (input.targetValue === undefined || input.targetValue <= 0) {
       targetValue = targetTaskCount ?? 100;
     }
@@ -3701,7 +4056,7 @@ function normalizeGoalTypeConfig(input: {
 }
 
 const objectiveSchema = z.object({
-  name: z.string().min(2, 'Informe o nome do objetivo estratégico.'),
+  name: z.string().trim().min(2, 'Informe o nome do objetivo estratégico.'),
   description: z.string().optional().default(''),
   perspective: z.enum(['', 'financeira', 'clientes', 'processos', 'aprendizado']).optional().default(''),
   department: z.string().optional().default('Diretoria'),
@@ -3733,7 +4088,13 @@ const objectiveSchema = z.object({
         .enum(['increase', 'decrease', 'task_indicator', 'target_percent', 'target_range'])
         .nullable()
         .optional(),
-      targetPercent: z.number().finite().min(0).max(100).nullable().optional(),
+      targetPercent: z
+        .number()
+        .finite()
+        .min(1, 'A porcentagem alvo deve estar entre 1% e 100%.')
+        .max(100, 'A porcentagem alvo deve estar entre 1% e 100%.')
+        .nullable()
+        .optional(),
       targetTaskCount: z.number().int().min(0).nullable().optional(),
       targetActionId: z.number().int().positive().nullable().optional(),
     })
@@ -3753,6 +4114,68 @@ apiRouter.post(
       return;
     }
     const d = parsed.data;
+    if (d.createGoal?.targetActionId != null) {
+      res.status(400).json({
+        error: 'A tarefa-alvo específica deve ser vinculada após a criação da meta, usando uma tarefa desta meta.',
+      });
+      return;
+    }
+    if (
+      d.createGoal?.goalType === 'target_percent' &&
+      d.createGoal.targetPercent == null &&
+      d.createGoal.targetValue !== undefined &&
+      (d.createGoal.targetValue < 1 || d.createGoal.targetValue > 100)
+    ) {
+      res.status(400).json({ error: 'A porcentagem alvo deve estar entre 1% e 100%.' });
+      return;
+    }
+    if (
+      !(await assertCompanyReferenceExists(
+        res,
+        'company_responsibles',
+        d.responsibleId,
+        companyId,
+        'Responsável não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'diagnostics',
+        d.diagnosticId,
+        companyId,
+        'Diagnóstico não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        d.parentObjectiveId,
+        companyId,
+        'Objetivo estratégico pai não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'indicators',
+        d.createGoal?.indicatorId,
+        companyId,
+        'Indicador da meta não encontrado para esta empresa.'
+      ))
+    ) {
+      return;
+    }
+    if (d.linkedIndicatorIds && d.linkedIndicatorIds.length > 0) {
+      for (const indId of d.linkedIndicatorIds) {
+        if (
+          !(await assertCompanyReferenceExists(
+            res,
+            'indicators',
+            indId,
+            companyId,
+            'Indicador vinculado não encontrado para esta empresa.'
+          ))
+        ) {
+          return;
+        }
+      }
+    }
     const r = await dataAdapter.execute(
       `INSERT INTO strategic_objectives (
         company_id, name, description, perspective, department, justification,
@@ -3843,11 +4266,18 @@ apiRouter.post(
         ]
       );
       createdGoalId = Number(gr.lastInsertRowid);
-      if (cg.indicatorId && normalized.progressSource !== 'activities') {
+      if (
+        cg.indicatorId &&
+        normalized.progressSource !== 'activities' &&
+        normalized.goalType !== 'target_percent' &&
+        normalized.goalType !== 'task_indicator'
+      ) {
         await dataAdapter.execute(
           `UPDATE indicators SET target_value = ? WHERE id = ? AND company_id = ?`,
           [normalized.targetValue, cg.indicatorId, companyId]
         );
+        await recomputeGoalSummary(createdGoalId, companyId);
+      } else if (cg.indicatorId && normalized.progressSource !== 'activities') {
         await recomputeGoalSummary(createdGoalId, companyId);
       }
     }
@@ -3920,7 +4350,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const id = Number(req.params.id);
+    const id = parsePositiveIntParam(req.params.id, res, 'objetivo');
+    if (!id) return;
     const current = await dataAdapter.queryOne<DbRow>(
       `SELECT * FROM strategic_objectives WHERE id = ? AND company_id = ?`,
       [id, companyId]
@@ -3938,6 +4369,58 @@ apiRouter.put(
       return;
     }
     const d = parsed.data;
+    const prevResponsibleId = current.responsible_id != null ? Number(current.responsible_id) : null;
+    const prevParentObjectiveId =
+      current.parent_objective_id != null ? Number(current.parent_objective_id) : null;
+    if (hasField('parentObjectiveId') && d.parentObjectiveId === id) {
+      res.status(400).json({ error: 'Um objetivo estratégico não pode ser pai de si mesmo.' });
+      return;
+    }
+    if (
+      (hasField('responsibleId') &&
+        d.responsibleId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'company_responsibles',
+          d.responsibleId,
+          companyId,
+          'Responsável não encontrado para esta empresa.',
+          d.responsibleId !== prevResponsibleId
+        ))) ||
+      (hasField('parentObjectiveId') &&
+        d.parentObjectiveId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'strategic_objectives',
+          d.parentObjectiveId,
+          companyId,
+          'Objetivo estratégico pai não encontrado para esta empresa.',
+          d.parentObjectiveId !== prevParentObjectiveId
+        )))
+    ) {
+      return;
+    }
+    if (hasField('linkedIndicatorIds') && d.linkedIndicatorIds && d.linkedIndicatorIds.length > 0) {
+      const prevLinkedRows = await dataAdapter.queryAll<{ id: number }>(
+        `SELECT id FROM indicators WHERE objective_id = ? AND company_id = ?`,
+        [id, companyId]
+      );
+      const prevLinkedSet = new Set(prevLinkedRows.map((row) => Number(row.id)));
+      for (const indId of d.linkedIndicatorIds) {
+        if (
+          !(await assertCompanyReferenceExists(
+            res,
+            'indicators',
+            indId,
+            companyId,
+            'Indicador vinculado não encontrado para esta empresa.',
+            !prevLinkedSet.has(indId)
+          ))
+        ) {
+          return;
+        }
+      }
+    }
     await dataAdapter.execute(
       `UPDATE strategic_objectives SET
         name = ?, description = ?, perspective = ?, department = ?, justification = ?,
@@ -3996,9 +4479,11 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const id = parsePositiveIntParam(req.params.id, res, 'objetivo');
+    if (!id) return;
     await dataAdapter.execute(
       `UPDATE strategic_objectives SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
-      [Number(req.params.id), companyId]
+      [id, companyId]
     );
     await recomputeOkrCascadeForCompany(companyId);
     res.json({ ok: true });
@@ -4016,6 +4501,24 @@ apiRouter.post(
     const description = String(req.body?.description || '').trim();
     if (!sourceObjectiveId || !targetObjectiveId || sourceObjectiveId === targetObjectiveId) {
       res.status(400).json({ error: 'Selecione dois objetivos distintos para conectar.' });
+      return;
+    }
+    if (
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        sourceObjectiveId,
+        companyId,
+        'Objetivo de origem não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        targetObjectiveId,
+        companyId,
+        'Objetivo de destino não encontrado para esta empresa.'
+      ))
+    ) {
       return;
     }
     await dataAdapter.execute(
@@ -4039,9 +4542,11 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const id = parsePositiveIntParam(req.params.id, res, 'relação');
+    if (!id) return;
     await dataAdapter.execute(
       `DELETE FROM objective_relations WHERE id = ? AND company_id = ?`,
-      [Number(req.params.id), companyId]
+      [id, companyId]
     );
     res.json({ ok: true });
   })
@@ -4192,7 +4697,13 @@ const goalSchema = z.object({
     .enum(['increase', 'decrease', 'task_indicator', 'target_percent', 'target_range'])
     .nullable()
     .optional(),
-  targetPercent: z.number().finite().min(0).max(100).nullable().optional(),
+  targetPercent: z
+    .number()
+    .finite()
+    .min(1, 'A porcentagem alvo deve estar entre 1% e 100%.')
+    .max(100, 'A porcentagem alvo deve estar entre 1% e 100%.')
+    .nullable()
+    .optional(),
   targetTaskCount: z.number().int().min(0).nullable().optional(),
   targetActionId: z.number().int().positive().nullable().optional(),
   notes: z.string().optional().default(''),
@@ -4221,6 +4732,13 @@ apiRouter.post(
       return;
     }
     const d = parsed.data;
+    if (d.targetActionId != null) {
+      res.status(400).json({
+        error: 'A tarefa-alvo específica deve ser vinculada após a criação da meta, usando uma tarefa desta meta.',
+      });
+      return;
+    }
+
     const normalized = normalizeGoalTypeConfig({
       goalType: d.goalType ?? null,
       direction: d.direction,
@@ -4234,11 +4752,58 @@ apiRouter.post(
     });
 
     if (
+      normalized.goalType === 'target_range' &&
+      d.rangeMin != null &&
+      d.rangeMax != null &&
+      d.rangeMin > d.rangeMax
+    ) {
+      res.status(400).json({ error: 'Na faixa ideal, o valor mínimo não pode ser maior que o valor máximo.' });
+      return;
+    }
+
+    if (
+      normalized.goalType === 'target_percent' &&
+      d.targetPercent == null &&
+      hasField('targetValue') &&
+      d.targetValue !== undefined &&
+      (d.targetValue < 1 || d.targetValue > 100)
+    ) {
+      res.status(400).json({ error: 'A porcentagem alvo deve estar entre 1% e 100%.' });
+      return;
+    }
+
+    if (
       normalized.progressSource !== 'activities' &&
       d.targetValue === undefined &&
       normalized.goalType !== 'target_percent'
     ) {
       res.status(400).json({ error: 'Informe o valor alvo da meta.' });
+      return;
+    }
+
+    if (
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        d.objectiveId,
+        companyId,
+        'Objetivo estratégico não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'indicators',
+        d.indicatorId,
+        companyId,
+        'Indicador não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'company_responsibles',
+        d.responsibleId,
+        companyId,
+        'Responsável não encontrado para esta empresa.'
+      ))
+    ) {
       return;
     }
 
@@ -4297,11 +4862,18 @@ apiRouter.post(
       ]
     );
     const newGoalId = Number(r.lastInsertRowid);
-    if (d.indicatorId && normalized.progressSource !== 'activities') {
+    if (
+      d.indicatorId &&
+      normalized.progressSource !== 'activities' &&
+      normalized.goalType !== 'target_percent' &&
+      normalized.goalType !== 'task_indicator'
+    ) {
       await dataAdapter.execute(
         `UPDATE indicators SET target_value = ? WHERE id = ? AND company_id = ?`,
         [normalized.targetValue, d.indicatorId, companyId]
       );
+      await recomputeGoalSummary(newGoalId, companyId);
+    } else if (d.indicatorId && normalized.progressSource !== 'activities') {
       await recomputeGoalSummary(newGoalId, companyId);
     }
     await recomputeOkrCascadeForCompany(companyId);
@@ -4364,10 +4936,10 @@ apiRouter.put(
         : Number(current.current_value);
     const nextCurrent =
       hasField('currentValue') && d.currentValue !== undefined ? d.currentValue : prevCurrent;
-    const rawTarget =
-      hasField('targetValue') && d.targetValue !== undefined
-        ? d.targetValue
-        : Number(current.target_value ?? 0);
+    const hasExplicitTargetValue = hasField('targetValue') && d.targetValue !== undefined;
+    const rawTarget = hasExplicitTargetValue
+      ? d.targetValue!
+      : Number(current.target_value ?? 0);
     const nextMin =
       hasField('rangeMin') && d.rangeMin !== undefined
         ? d.rangeMin
@@ -4400,10 +4972,12 @@ apiRouter.put(
       hasField('ownerName') && d.ownerName !== undefined
         ? d.ownerName.trim()
         : String(current.owner_name || '');
+    const prevResponsibleId =
+      current.responsible_id != null ? Number(current.responsible_id) : null;
     const nextResponsibleId =
       hasField('responsibleId') && d.responsibleId !== undefined
         ? d.responsibleId
-        : (current.responsible_id != null ? Number(current.responsible_id) : null);
+        : prevResponsibleId;
     const nextPriority =
       hasField('priority') && d.priority !== undefined
         ? d.priority
@@ -4413,10 +4987,11 @@ apiRouter.put(
         ? d.direction
         : String(current.direction || 'higher_better')
     ) as 'higher_better' | 'lower_better' | 'target_range';
+    const prevProgressSource = String(current.progress_source || 'metric');
     const rawProgressSource = (
       hasField('progressSource') && d.progressSource !== undefined
         ? d.progressSource
-        : String(current.progress_source || 'metric')
+        : prevProgressSource
     ) as 'metric' | 'activities';
     const rawGoalType: Goal['goalType'] =
       hasField('goalType') && d.goalType !== undefined
@@ -4432,20 +5007,82 @@ apiRouter.put(
           : current.target_percent != null
             ? Number(current.target_percent)
             : null;
-    const rawTargetTaskCount =
-      hasField('targetTaskCount') && d.targetTaskCount !== undefined
-        ? d.targetTaskCount
-        : current.target_task_count != null
-          ? Number(current.target_task_count)
-          : null;
-    const rawTargetActionId =
-      hasField('targetActionId') && d.targetActionId !== undefined
-        ? d.targetActionId
-        : current.target_action_id != null
-          ? Number(current.target_action_id)
-          : null;
+    const prevTargetTaskCount =
+      current.target_task_count != null ? Number(current.target_task_count) : null;
+    const prevTargetActionId =
+      current.target_action_id != null ? Number(current.target_action_id) : null;
+    const hasTaskCountField = hasField('targetTaskCount') && d.targetTaskCount !== undefined;
+    const hasActionIdField = hasField('targetActionId') && d.targetActionId !== undefined;
+
+    let rawTargetTaskCount = hasTaskCountField ? d.targetTaskCount! : prevTargetTaskCount;
+    let rawTargetActionId = hasActionIdField ? d.targetActionId! : prevTargetActionId;
+
+    if (hasActionIdField && d.targetActionId != null) {
+      rawTargetTaskCount = null;
+    } else if (hasTaskCountField && d.targetTaskCount != null) {
+      rawTargetActionId = null;
+    }
     const nextNotes =
       hasField('notes') && d.notes !== undefined ? d.notes.trim() : String(current.notes || '');
+
+    if (
+      (hasField('objectiveId') &&
+        nextObjectiveId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'strategic_objectives',
+          nextObjectiveId,
+          companyId,
+          'Objetivo estratégico não encontrado para esta empresa.',
+          nextObjectiveId !== prevObjectiveId
+        ))) ||
+      (hasField('indicatorId') &&
+        nextIndicatorId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'indicators',
+          nextIndicatorId,
+          companyId,
+          'Indicador não encontrado para esta empresa.',
+          nextIndicatorId !== prevIndicatorId
+        ))) ||
+      (hasField('responsibleId') &&
+        nextResponsibleId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'company_responsibles',
+          nextResponsibleId,
+          companyId,
+          'Responsável não encontrado para esta empresa.',
+          nextResponsibleId !== prevResponsibleId
+        )))
+    ) {
+      return;
+    }
+
+    if (hasField('targetActionId') && d.targetActionId != null) {
+      const targetActRow = await dataAdapter.queryOne<{
+        id: number;
+        goal_id: number | null;
+        archived_at: string | null;
+      }>(`SELECT id, goal_id, archived_at FROM action_plans WHERE id = ? AND company_id = ?`, [
+        d.targetActionId,
+        companyId,
+      ]);
+      if (
+        !targetActRow ||
+        (d.targetActionId !== prevTargetActionId && targetActRow.archived_at != null)
+      ) {
+        res.status(400).json({ error: 'Plano de ação alvo não encontrado para esta empresa.' });
+        return;
+      }
+      if (Number(targetActRow.goal_id) !== id) {
+        res.status(400).json({
+          error: 'A tarefa-alvo selecionada deve estar vinculada a esta mesma meta.',
+        });
+        return;
+      }
+    }
 
     const allowMetricTargetPercent =
       rawProgressSource === 'metric' &&
@@ -4454,18 +5091,57 @@ apiRouter.put(
         d.goalType === current.goal_type ||
         (hasField('progressSource') && d.progressSource === 'metric'));
 
+    const resetTaskIndicatorTarget =
+      rawGoalType === 'task_indicator' &&
+      !hasExplicitTargetValue &&
+      (current.goal_type !== 'task_indicator' || hasTaskCountField || hasActionIdField);
+
     const normalized = normalizeGoalTypeConfig({
       goalType: rawGoalType,
       direction: rawDir,
       progressSource: rawProgressSource,
-      targetValue: rawTarget,
+      targetValue: resetTaskIndicatorTarget ? undefined : rawTarget,
       targetPercent: rawTargetPercent,
       targetTaskCount: rawTargetTaskCount,
       targetActionId: rawTargetActionId,
       allowMetricTargetPercent,
     });
 
-    if (normalized.targetValue !== Number(current.target_value) || nextCurrent !== prevCurrent) {
+    if (
+      (normalized.goalType === 'target_range' || normalized.direction === 'target_range') &&
+      nextMin != null &&
+      nextMax != null &&
+      nextMin > nextMax
+    ) {
+      res.status(400).json({ error: 'Na faixa ideal, o valor mínimo não pode ser maior que o valor máximo.' });
+      return;
+    }
+
+    if (
+      normalized.goalType === 'target_percent' &&
+      (!hasField('targetPercent') || d.targetPercent == null) &&
+      hasField('targetValue') &&
+      d.targetValue !== undefined &&
+      (d.targetValue < 1 || d.targetValue > 100)
+    ) {
+      res.status(400).json({ error: 'A porcentagem alvo deve estar entre 1% e 100%.' });
+      return;
+    }
+
+    const switchedActivitiesToMetric =
+      prevProgressSource === 'activities' && normalized.progressSource === 'metric';
+    const swappedIndicator = nextIndicatorId !== prevIndicatorId;
+    const hasExplicitCurrent = hasField('currentValue') && d.currentValue !== undefined;
+    const effectiveNextCurrent = hasExplicitCurrent
+      ? d.currentValue!
+      : switchedActivitiesToMetric || swappedIndicator
+        ? null
+        : nextCurrent;
+
+    if (
+      normalized.targetValue !== Number(current.target_value) ||
+      effectiveNextCurrent !== prevCurrent
+    ) {
       await dataAdapter.execute(
         `INSERT INTO goal_history (goal_id, company_id, previous_target, new_target, previous_current, new_current, reason)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -4475,7 +5151,7 @@ apiRouter.put(
           Number(current.target_value),
           normalized.targetValue,
           prevCurrent,
-          nextCurrent ?? null,
+          effectiveNextCurrent ?? null,
           (hasField('changeReason') && d.changeReason) || 'Atualização de acompanhamento da meta',
         ]
       );
@@ -4486,7 +5162,7 @@ apiRouter.put(
         ? String(current.status || 'no_prazo')
         : calculateGoalProgress({
             initialValue: nextInit,
-            currentValue: nextCurrent === null ? null : Number(nextCurrent),
+            currentValue: effectiveNextCurrent === null ? null : Number(effectiveNextCurrent),
             targetValue: normalized.targetValue,
             rangeMin: nextMin === null ? null : Number(nextMin),
             rangeMax: nextMax === null ? null : Number(nextMax),
@@ -4506,7 +5182,7 @@ apiRouter.put(
         nextObjectiveId,
         nextIndicatorId,
         nextInit,
-        nextCurrent,
+        effectiveNextCurrent,
         normalized.targetValue,
         nextMin,
         nextMax,
@@ -4540,7 +5216,12 @@ apiRouter.put(
       );
     }
 
-    if (nextIndicatorId && normalized.progressSource !== 'activities') {
+    if (
+      nextIndicatorId &&
+      normalized.progressSource !== 'activities' &&
+      normalized.goalType !== 'target_percent' &&
+      normalized.goalType !== 'task_indicator'
+    ) {
       await dataAdapter.execute(
         `UPDATE indicators SET target_value = ? WHERE id = ? AND company_id = ?`,
         [normalized.targetValue, Number(nextIndicatorId), companyId]
@@ -4559,10 +5240,14 @@ apiRouter.put(
         nextMax !== (current.range_max != null ? Number(current.range_max) : null) ||
         nextStartDate !== String(current.start_date || '') ||
         nextDueDate !== String(current.due_date || '') ||
-        normalized.progressSource !== String(current.progress_source || 'metric'));
+        normalized.progressSource !== prevProgressSource);
+
+    const clearIfEmptyOnRecompute =
+      (switchedActivitiesToMetric || swappedIndicator) &&
+      (!hasExplicitCurrent || d.currentValue === null);
 
     if (shouldRecomputeMetricSummary) {
-      await recomputeGoalSummary(id, companyId);
+      await recomputeGoalSummary(id, companyId, dataAdapter, clearIfEmptyOnRecompute);
     }
     await recomputeOkrCascadeForCompany(companyId);
 
@@ -4644,7 +5329,7 @@ apiRouter.put(
           );
         }
 
-        await recomputeGoalSummary(goalId, companyId, tx);
+        await recomputeGoalSummary(goalId, companyId, tx, true);
       });
 
       await logAudit(
@@ -4689,10 +5374,41 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    await dataAdapter.execute(
-      `UPDATE goals SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
-      [Number(req.params.id), companyId]
-    );
+    const goalId = parsePositiveIntParam(req.params.id, res, 'meta');
+    if (!goalId) return;
+
+    await dataAdapter.transaction(async (tx) => {
+      const goalRow = await tx.queryOne<{ id: number; objective_id: number | null }>(
+        `SELECT id, objective_id FROM goals WHERE id = ? AND company_id = ?`,
+        [goalId, companyId]
+      );
+      if (!goalRow) return;
+
+      await tx.execute(
+        `UPDATE goals SET archived_at = datetime('now'), target_action_id = NULL WHERE id = ? AND company_id = ?`,
+        [goalId, companyId]
+      );
+
+      if (goalRow.objective_id != null) {
+        await tx.execute(
+          `UPDATE action_plans
+           SET goal_id = NULL,
+               objective_id = CASE WHEN objective_id = ? THEN NULL ELSE objective_id END,
+               updated_at = datetime('now')
+           WHERE goal_id = ? AND company_id = ? AND archived_at IS NULL`,
+          [Number(goalRow.objective_id), goalId, companyId]
+        );
+      } else {
+        await tx.execute(
+          `UPDATE action_plans
+           SET goal_id = NULL,
+               updated_at = datetime('now')
+           WHERE goal_id = ? AND company_id = ? AND archived_at IS NULL`,
+          [goalId, companyId]
+        );
+      }
+    });
+
     await recomputeOkrCascadeForCompany(companyId);
     res.json({ ok: true });
   })
@@ -4795,7 +5511,7 @@ apiRouter.get(
 );
 
 const actionSchema = z.object({
-  title: z.string().min(2, 'Informe o título do plano de ação.'),
+  title: z.string().trim().min(2, 'Informe o título do plano de ação.'),
   what: z.string().optional().default(''),
   why: z.string().optional().default(''),
   whereText: z.string().optional().default(''),
@@ -4836,6 +5552,52 @@ apiRouter.post(
       return;
     }
     const d = parsed.data;
+    if (
+      !(await assertCompanyReferenceExists(
+        res,
+        'strategic_objectives',
+        d.objectiveId,
+        companyId,
+        'Objetivo estratégico não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'goals',
+        d.goalId,
+        companyId,
+        'Meta não encontrada para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'indicators',
+        d.indicatorId,
+        companyId,
+        'Indicador não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'diagnostics',
+        d.diagnosticId,
+        companyId,
+        'Diagnóstico não encontrado para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'meetings',
+        d.meetingId,
+        companyId,
+        'Reunião não encontrada para esta empresa.'
+      )) ||
+      !(await assertCompanyReferenceExists(
+        res,
+        'company_responsibles',
+        d.responsibleId,
+        companyId,
+        'Responsável não encontrado para esta empresa.'
+      ))
+    ) {
+      return;
+    }
     const effectiveStartDate = d.startDate || new Date().toISOString().slice(0, 10);
 
     let baselineVal: number | null =
@@ -4847,8 +5609,30 @@ apiRouter.post(
       if (!baselineLabel) baselineLabel = snap.periodLabel;
     }
 
-    const effectiveObjectiveId =
-      d.objectiveId ?? (d.goalId ? await resolveGoalObjectiveId(companyId, d.goalId) : null);
+    const rawBody = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hasObjectiveField = Object.prototype.hasOwnProperty.call(rawBody, 'objectiveId');
+
+    let effectiveObjectiveId: number | null = d.objectiveId ?? null;
+    if (d.goalId != null) {
+      const goalObjId = await resolveGoalObjectiveId(companyId, d.goalId);
+      if (hasObjectiveField && d.objectiveId !== undefined) {
+        if (d.objectiveId != null && goalObjId !== d.objectiveId) {
+          res.status(400).json({
+            error: 'O objetivo estratégico informado diverge do objetivo vinculado à Meta selecionada.',
+          });
+          return;
+        }
+        if (d.objectiveId === null && goalObjId !== null) {
+          res.status(400).json({
+            error: 'Não é possível desvincular o objetivo enquanto a tarefa estiver vinculada a uma Meta pertencente a um objetivo.',
+          });
+          return;
+        }
+        effectiveObjectiveId = goalObjId;
+      } else {
+        effectiveObjectiveId = goalObjId;
+      }
+    }
 
     const r = await dataAdapter.execute(
       `INSERT INTO action_plans (
@@ -4905,7 +5689,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const id = Number(req.params.id);
+    const id = parsePositiveIntParam(req.params.id, res, 'plano de ação');
+    if (!id) return;
     const current = await dataAdapter.queryOne<DbRow>(
       `SELECT * FROM action_plans WHERE id = ? AND company_id = ?`,
       [id, companyId]
@@ -4923,6 +5708,80 @@ apiRouter.put(
       return;
     }
     const d = parsed.data;
+    const prevObjectiveId =
+      current.objective_id != null ? Number(current.objective_id) : null;
+    const prevGoalId = current.goal_id != null ? Number(current.goal_id) : null;
+    const prevIndicatorId = current.indicator_id != null ? Number(current.indicator_id) : null;
+    const prevDiagnosticId =
+      current.diagnostic_id != null ? Number(current.diagnostic_id) : null;
+    const prevMeetingId = current.meeting_id != null ? Number(current.meeting_id) : null;
+    const prevResponsibleId =
+      current.responsible_id != null ? Number(current.responsible_id) : null;
+
+    if (
+      (hasField('objectiveId') &&
+        d.objectiveId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'strategic_objectives',
+          d.objectiveId,
+          companyId,
+          'Objetivo estratégico não encontrado para esta empresa.',
+          d.objectiveId !== prevObjectiveId
+        ))) ||
+      (hasField('goalId') &&
+        d.goalId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'goals',
+          d.goalId,
+          companyId,
+          'Meta não encontrada para esta empresa.',
+          d.goalId !== prevGoalId
+        ))) ||
+      (hasField('indicatorId') &&
+        d.indicatorId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'indicators',
+          d.indicatorId,
+          companyId,
+          'Indicador não encontrado para esta empresa.',
+          d.indicatorId !== prevIndicatorId
+        ))) ||
+      (hasField('diagnosticId') &&
+        d.diagnosticId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'diagnostics',
+          d.diagnosticId,
+          companyId,
+          'Diagnóstico não encontrado para esta empresa.',
+          d.diagnosticId !== prevDiagnosticId
+        ))) ||
+      (hasField('meetingId') &&
+        d.meetingId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'meetings',
+          d.meetingId,
+          companyId,
+          'Reunião não encontrada para esta empresa.',
+          d.meetingId !== prevMeetingId
+        ))) ||
+      (hasField('responsibleId') &&
+        d.responsibleId != null &&
+        !(await assertCompanyReferenceExists(
+          res,
+          'company_responsibles',
+          d.responsibleId,
+          companyId,
+          'Responsável não encontrado para esta empresa.',
+          d.responsibleId !== prevResponsibleId
+        )))
+    ) {
+      return;
+    }
     const nextStatus =
       hasField('status') && d.status !== undefined ? d.status : String(current.status);
     const hasExplicitCompletion =
@@ -4951,7 +5810,6 @@ apiRouter.put(
       hasField('indicatorId') && d.indicatorId !== undefined
         ? d.indicatorId
         : (current.indicator_id as number | null);
-    const prevIndicatorId = current.indicator_id ? Number(current.indicator_id) : null;
     const nextStartDate =
       hasField('startDate') && d.startDate !== undefined
         ? String(d.startDate)
@@ -4980,30 +5838,33 @@ apiRouter.put(
       nextBaselineLabel = snap.periodLabel;
     }
 
-    const prevGoalId = current.goal_id != null ? Number(current.goal_id) : null;
     const nextGoalId =
       hasField('goalId') && d.goalId !== undefined ? d.goalId : prevGoalId;
     let nextObjectiveId =
       hasField('objectiveId') && d.objectiveId !== undefined
         ? d.objectiveId
-        : (current.objective_id != null ? Number(current.objective_id) : null);
+        : prevObjectiveId;
 
-    if (hasField('goalId')) {
-      if (nextGoalId != null && (!hasField('objectiveId') || d.objectiveId == null)) {
-        const inheritedObjId = await resolveGoalObjectiveId(companyId, nextGoalId);
-        if (inheritedObjId) {
-          nextObjectiveId = inheritedObjId;
-        } else if (!hasField('objectiveId') && prevGoalId != null) {
-          const prevGoalObjId = await resolveGoalObjectiveId(companyId, prevGoalId);
-          if (prevGoalObjId != null && nextObjectiveId === prevGoalObjId) {
-            nextObjectiveId = null;
-          }
+    if (nextGoalId != null) {
+      const goalObjId = await resolveGoalObjectiveId(companyId, nextGoalId);
+      if (hasField('objectiveId') && d.objectiveId !== undefined) {
+        if (d.objectiveId !== goalObjId) {
+          res.status(400).json({
+            error:
+              d.objectiveId == null
+                ? 'Não é possível desvincular o objetivo enquanto a tarefa estiver vinculada a uma Meta pertencente a um objetivo.'
+                : 'O objetivo estratégico informado diverge do objetivo vinculado à Meta selecionada.',
+          });
+          return;
         }
-      } else if (nextGoalId === null && !hasField('objectiveId') && prevGoalId != null) {
-        const prevGoalObjId = await resolveGoalObjectiveId(companyId, prevGoalId);
-        if (prevGoalObjId != null && nextObjectiveId === prevGoalObjId) {
-          nextObjectiveId = null;
-        }
+        nextObjectiveId = goalObjId;
+      } else if (hasField('goalId')) {
+        nextObjectiveId = goalObjId;
+      }
+    } else if (hasField('goalId') && !hasField('objectiveId') && prevGoalId != null) {
+      const prevGoalObjId = await resolveGoalObjectiveId(companyId, prevGoalId);
+      if (prevGoalObjId != null && nextObjectiveId === prevGoalObjId) {
+        nextObjectiveId = null;
       }
     }
 
@@ -5044,6 +5905,22 @@ apiRouter.put(
         companyId,
       ]
     );
+    if (prevGoalId != null && prevGoalId !== nextGoalId) {
+      await dataAdapter.execute(
+        `UPDATE goals SET target_action_id = NULL WHERE company_id = ? AND id = ? AND target_action_id = ?`,
+        [companyId, prevGoalId, id]
+      );
+      const prevGoalRow = await dataAdapter.queryOne<{
+        goal_type: string | null;
+        progress_source: string | null;
+      }>(`SELECT goal_type, progress_source FROM goals WHERE id = ? AND company_id = ?`, [
+        prevGoalId,
+        companyId,
+      ]);
+      if (prevGoalRow?.goal_type === 'target_percent' && prevGoalRow?.progress_source === 'metric') {
+        await recomputeGoalSummary(prevGoalId, companyId, dataAdapter, true);
+      }
+    }
     await recomputeOkrCascadeForCompany(companyId);
 
     if (hasField('status') && d.status !== undefined && nextStatus !== String(current.status)) {
@@ -5072,10 +5949,33 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const actionId = parsePositiveIntParam(req.params.id, res, 'plano de ação');
+    if (!actionId) return;
+    const existingAction = await dataAdapter.queryOne<{ goal_id: number | null }>(
+      `SELECT goal_id FROM action_plans WHERE id = ? AND company_id = ?`,
+      [actionId, companyId]
+    );
     await dataAdapter.execute(
       `UPDATE action_plans SET archived_at = datetime('now') WHERE id = ? AND company_id = ?`,
-      [Number(req.params.id), companyId]
+      [actionId, companyId]
     );
+    await dataAdapter.execute(
+      `UPDATE goals SET target_action_id = NULL WHERE company_id = ? AND target_action_id = ?`,
+      [companyId, actionId]
+    );
+    if (existingAction?.goal_id != null) {
+      const prevGoalId = Number(existingAction.goal_id);
+      const prevGoalRow = await dataAdapter.queryOne<{
+        goal_type: string | null;
+        progress_source: string | null;
+      }>(`SELECT goal_type, progress_source FROM goals WHERE id = ? AND company_id = ?`, [
+        prevGoalId,
+        companyId,
+      ]);
+      if (prevGoalRow?.goal_type === 'target_percent' && prevGoalRow?.progress_source === 'metric') {
+        await recomputeGoalSummary(prevGoalId, companyId, dataAdapter, true);
+      }
+    }
     await recomputeOkrCascadeForCompany(companyId);
     res.json({ ok: true });
   })
@@ -5182,7 +6082,8 @@ apiRouter.put(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
-    const id = Number(req.params.id);
+    const id = parsePositiveIntParam(req.params.id, res, 'reunião');
+    if (!id) return;
     const current = await dataAdapter.queryOne<DbRow>(
       `SELECT * FROM meetings WHERE id = ? AND company_id = ?`,
       [id, companyId]
@@ -5234,8 +6135,10 @@ apiRouter.delete(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const id = parsePositiveIntParam(req.params.id, res, 'reunião');
+    if (!id) return;
     await dataAdapter.execute(`DELETE FROM meetings WHERE id = ? AND company_id = ?`, [
-      Number(req.params.id),
+      id,
       companyId,
     ]);
     res.json({ ok: true });
@@ -5342,6 +6245,30 @@ apiRouter.post(
       return;
     }
     const d = parsed.data;
+    if (
+      !(await assertCompanyReferenceExists(
+        res,
+        'meetings',
+        d.meetingId,
+        companyId,
+        'Reunião não encontrada para esta empresa.'
+      ))
+    ) {
+      return;
+    }
+    for (const indId of d.selectedIndicatorIds) {
+      if (
+        !(await assertCompanyReferenceExists(
+          res,
+          'indicators',
+          indId,
+          companyId,
+          'Indicador selecionado não encontrado para esta empresa.'
+        ))
+      ) {
+        return;
+      }
+    }
     const r = await dataAdapter.execute(
       `INSERT INTO saved_reports (
         company_id, title, report_type, year, month, selected_indicator_ids_json,
@@ -5418,8 +6345,8 @@ async function applyTemplateToCompany(
   }>(tpl.payload_json, {});
 
   const [existingRows, maxSortRow] = await Promise.all([
-    dataAdapter.queryAll<{ code: string }>(
-      `SELECT code FROM indicators WHERE company_id = ? AND archived_at IS NULL`,
+    dataAdapter.queryAll<{ id: number; code: string; archived_at: string | null }>(
+      `SELECT id, code, archived_at FROM indicators WHERE company_id = ?`,
       [targetCompanyId]
     ),
     dataAdapter.queryOne<{ m: number }>(
@@ -5427,7 +6354,7 @@ async function applyTemplateToCompany(
       [targetCompanyId]
     ),
   ]);
-  const existingCodes = new Set(existingRows.map((x) => x.code));
+  const existingByCode = new Map(existingRows.map((x) => [x.code, x]));
   let maxSort = Number(maxSortRow?.m ?? 0);
 
   const insIndSql = `
@@ -5436,29 +6363,59 @@ async function applyTemplateToCompany(
       unit, type, formula, aggregation, frequency, source, direction, decimals, status, sort_order
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'mensal', ?, ?, ?, 'ativo', ?)
   `;
+  const reactivateIndSql = `
+    UPDATE indicators SET
+      name = ?, description = ?, category = ?, department = ?, perspective = ?,
+      unit = ?, type = ?, formula = ?, aggregation = ?, frequency = 'mensal',
+      source = ?, direction = ?, decimals = ?, status = 'ativo', archived_at = NULL, sort_order = ?
+    WHERE id = ? AND company_id = ?
+  `;
 
   let appliedCount = 0;
   for (const ind of payload.indicators || []) {
-    if (!ind.code || existingCodes.has(ind.code)) continue;
+    if (!ind.code) continue;
+    const existing = existingByCode.get(ind.code);
+    if (existing && existing.archived_at == null) continue;
     maxSort++;
-    await dataAdapter.execute(insIndSql, [
-      targetCompanyId,
-      ind.code,
-      ind.name,
-      ind.description || '',
-      ind.category || 'Financeiros',
-      ind.department || 'Financeiro',
-      ind.perspective || 'financeira',
-      ind.unit || 'currency',
-      ind.type || 'manual',
-      ind.formula || '',
-      ind.aggregation || 'sum',
-      ind.source || '',
-      ind.direction || 'higher_better',
-      ind.decimals ?? 2,
-      maxSort,
-    ]);
-    existingCodes.add(ind.code);
+    if (existing && existing.archived_at != null) {
+      await dataAdapter.execute(reactivateIndSql, [
+        ind.name,
+        ind.description || '',
+        ind.category || 'Financeiros',
+        ind.department || 'Financeiro',
+        ind.perspective || 'financeira',
+        ind.unit || 'currency',
+        ind.type || 'manual',
+        ind.formula || '',
+        ind.aggregation || 'sum',
+        ind.source || '',
+        ind.direction || 'higher_better',
+        ind.decimals ?? 2,
+        maxSort,
+        Number(existing.id),
+        targetCompanyId,
+      ]);
+      existingByCode.set(ind.code, { id: Number(existing.id), code: ind.code, archived_at: null });
+    } else {
+      const insRes = await dataAdapter.execute(insIndSql, [
+        targetCompanyId,
+        ind.code,
+        ind.name,
+        ind.description || '',
+        ind.category || 'Financeiros',
+        ind.department || 'Financeiro',
+        ind.perspective || 'financeira',
+        ind.unit || 'currency',
+        ind.type || 'manual',
+        ind.formula || '',
+        ind.aggregation || 'sum',
+        ind.source || '',
+        ind.direction || 'higher_better',
+        ind.decimals ?? 2,
+        maxSort,
+      ]);
+      existingByCode.set(ind.code, { id: Number(insRes.lastInsertRowid), code: ind.code, archived_at: null });
+    }
     appliedCount++;
   }
 
@@ -5569,8 +6526,10 @@ apiRouter.post(
   asyncHandler(async (req: AuthRequest, res) => {
     const companyId = await parseCompanyId(req, res);
     if (!companyId) return;
+    const templateId = parsePositiveIntParam(req.params.templateId, res, 'template');
+    if (!templateId) return;
     const appliedCount = await applyTemplateToCompany(
-      Number(req.params.templateId),
+      templateId,
       req.user!.id,
       companyId
     );
@@ -5582,9 +6541,11 @@ apiRouter.delete(
   '/templates/:templateId',
   requireAuth,
   asyncHandler(async (req: AuthRequest, res) => {
+    const templateId = parsePositiveIntParam(req.params.templateId, res, 'template');
+    if (!templateId) return;
     await dataAdapter.execute(
       `DELETE FROM templates WHERE id = ? AND owner_id = ? AND is_system = 0`,
-      [Number(req.params.templateId), req.user!.id]
+      [templateId, req.user!.id]
     );
     res.json({ ok: true });
   })
@@ -5894,12 +6855,18 @@ apiRouter.post(
     }
 
     const indicatorIdByCode = new Map<string, number>();
-    const existingInds = await dataAdapter.queryAll<{ id: number; code: string }>(
-      `SELECT id, code FROM indicators WHERE company_id = ? AND archived_at IS NULL`,
-      [companyId]
-    );
+    const archivedIndicatorIdByCode = new Map<string, number>();
+    const existingInds = await dataAdapter.queryAll<{
+      id: number;
+      code: string;
+      archived_at: string | null;
+    }>(`SELECT id, code, archived_at FROM indicators WHERE company_id = ?`, [companyId]);
     for (const row of existingInds) {
-      indicatorIdByCode.set(row.code, Number(row.id));
+      if (row.archived_at == null) {
+        indicatorIdByCode.set(row.code, Number(row.id));
+      } else {
+        archivedIndicatorIdByCode.set(row.code, Number(row.id));
+      }
     }
 
     if (syncIndicatorsAndEntries) {
@@ -5935,31 +6902,62 @@ apiRouter.post(
           unit, type, formula, aggregation, frequency, source, direction, decimals, status, sort_order
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'mensal', ?, ?, ?, 'ativo', ?)
       `;
+      const reactivateIndSql = `
+        UPDATE indicators SET
+          name = ?, description = ?, category = ?, department = ?, perspective = ?,
+          unit = ?, type = ?, formula = ?, aggregation = ?, frequency = 'mensal',
+          source = ?, direction = ?, decimals = ?, status = 'ativo', archived_at = NULL, sort_order = ?
+        WHERE id = ? AND company_id = ?
+      `;
 
-      let sortBase = existingInds.length + 1;
+      let sortBase = indicatorIdByCode.size + 1;
       for (const code of coreCodes) {
         if (indicatorIdByCode.has(code)) continue;
         const spec = PREDEFINED_INDICATORS.find((p) => p.code === code);
         if (!spec) continue;
-        const r = await dataAdapter.execute(insIndSql, [
-          companyId,
-          spec.code,
-          spec.name,
-          spec.description,
-          spec.category,
-          spec.department,
-          spec.perspective,
-          spec.unit,
-          spec.type,
-          spec.formula,
-          spec.aggregation,
-          spec.source,
-          spec.direction,
-          spec.decimals,
-          sortBase++,
-        ]);
-        indicatorIdByCode.set(code, Number(r.lastInsertRowid));
-        summary.indicatorsEnsured++;
+        const archivedId = archivedIndicatorIdByCode.get(code);
+        if (archivedId != null) {
+          await dataAdapter.execute(reactivateIndSql, [
+            spec.name,
+            spec.description,
+            spec.category,
+            spec.department,
+            spec.perspective,
+            spec.unit,
+            spec.type,
+            spec.formula,
+            spec.aggregation,
+            spec.source,
+            spec.direction,
+            spec.decimals,
+            sortBase++,
+            archivedId,
+            companyId,
+          ]);
+          indicatorIdByCode.set(code, archivedId);
+          archivedIndicatorIdByCode.delete(code);
+          summary.indicatorsEnsured++;
+        } else {
+          const r = await dataAdapter.execute(insIndSql, [
+            companyId,
+            spec.code,
+            spec.name,
+            spec.description,
+            spec.category,
+            spec.department,
+            spec.perspective,
+            spec.unit,
+            spec.type,
+            spec.formula,
+            spec.aggregation,
+            spec.source,
+            spec.direction,
+            spec.decimals,
+            sortBase++,
+          ]);
+          indicatorIdByCode.set(code, Number(r.lastInsertRowid));
+          summary.indicatorsEnsured++;
+        }
       }
 
       const variableExCmv =

@@ -1,12 +1,17 @@
-import React, { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Building2 } from 'lucide-react';
 import type { Company, NavModule, UserProfile } from './types';
 import { FEATURES } from './config/features';
 import {
+  buildActionIntent,
+  buildGoalIntent,
   getCanonicalPath,
   resolveModuleNavigation,
+  resolveNavigationIntent,
   resolveRoutePath,
+  type BscSubTab,
   type DiagnosticsViewMode,
+  type NavigationIntent,
 } from './utils/navigation';
 import { evaluatePortalRoleAccess } from './utils/clientPortalEngine';
 import { apiFetch, setAuthToken, setOnUnauthorized } from './services/api';
@@ -58,6 +63,9 @@ const ReportsModule = lazy(() =>
 );
 const SettingsModule = lazy(() =>
   import('./modules/SettingsModule').then((m) => ({ default: m.SettingsModule }))
+);
+const IntegrationsAiModule = lazy(() =>
+  import('./modules/IntegrationsAiModule').then((m) => ({ default: m.IntegrationsAiModule }))
 );
 const GamificationHubModule = lazy(() =>
   import('./modules/GamificationHubModule').then((m) => ({ default: m.GamificationHubModule }))
@@ -115,6 +123,14 @@ function MainApp() {
   });
   const [refreshTick, setRefreshTick] = useState<number>(0);
   const [companyModalIntent, setCompanyModalIntent] = useState<CompanyModalIntent>(null);
+  const [focusObjectiveId, setFocusObjectiveId] = useState<number | null>(null);
+  const [bscInitialSubTab, setBscInitialSubTab] = useState<BscSubTab | null>(null);
+  const [focusGoalId, setFocusGoalId] = useState<number | null>(null);
+  const [goalCreateForObjectiveId, setGoalCreateForObjectiveId] = useState<number | null>(null);
+  const [focusActionId, setFocusActionId] = useState<number | null>(null);
+  const [actionCreateForGoalId, setActionCreateForGoalId] = useState<number | null>(null);
+  const [actionCreateForObjectiveId, setActionCreateForObjectiveId] = useState<number | null>(null);
+  const pendingBscTabSyncRef = useRef<BscSubTab | null>(null);
 
   const activeCompany = useMemo(
     () => companies.find((c) => c.id === activeCompanyId) || null,
@@ -122,6 +138,17 @@ function MainApp() {
   );
 
   const activeUsarBsc = Boolean(activeCompany?.usarBsc);
+
+  const clearNavigationIntents = useCallback(() => {
+    setFocusObjectiveId(null);
+    setBscInitialSubTab(null);
+    setFocusGoalId(null);
+    setGoalCreateForObjectiveId(null);
+    setFocusActionId(null);
+    setActionCreateForGoalId(null);
+    setActionCreateForObjectiveId(null);
+    pendingBscTabSyncRef.current = null;
+  }, []);
 
   const syncUrl = useCallback((path: string, replace = false) => {
     if (typeof window === 'undefined') return;
@@ -139,19 +166,83 @@ function MainApp() {
 
   const navigateTo = useCallback(
     (target: NavModule, opts?: { diagnosticsView?: DiagnosticsViewMode; replace?: boolean }) => {
+      clearNavigationIntents();
       const resolved = resolveModuleNavigation(target, activeUsarBsc, opts?.diagnosticsView);
-      startTransition(() => {
-        setActiveModule(resolved.module);
-        if (resolved.diagnosticsView) {
-          setDiagnosticsView(resolved.diagnosticsView);
-        } else if (resolved.module === 'diagnostics') {
-          setDiagnosticsView(opts?.diagnosticsView ?? 'gut');
-        }
-      });
+      setActiveModule(resolved.module);
+      if (resolved.diagnosticsView) {
+        setDiagnosticsView(resolved.diagnosticsView);
+      } else if (resolved.module === 'diagnostics') {
+        setDiagnosticsView(opts?.diagnosticsView ?? 'gut');
+      }
       syncUrl(resolved.canonicalPath, Boolean(opts?.replace || resolved.redirectedFrom));
     },
-    [activeUsarBsc, syncUrl]
+    [activeUsarBsc, clearNavigationIntents, syncUrl]
   );
+
+  const navigateWithIntent = useCallback(
+    (intent: NavigationIntent) => {
+      const resolved = resolveNavigationIntent(intent, activeUsarBsc);
+      const nextModule = resolved.navigation.module;
+      const rawSubTab = resolved.intent.subTab;
+      const validSubTab: BscSubTab | null =
+        rawSubTab === 'planning' || rawSubTab === 'map' || rawSubTab === 'cascade'
+          ? rawSubTab
+          : null;
+
+      clearNavigationIntents();
+
+      if (nextModule === 'bsc' || nextModule === 'strategy') {
+        const effectiveTab: BscSubTab =
+          validSubTab ?? (nextModule === 'bsc' && activeUsarBsc ? 'map' : 'planning');
+        if (resolved.intent.focusObjectiveId != null) {
+          setFocusObjectiveId(resolved.intent.focusObjectiveId);
+        }
+        setBscInitialSubTab(effectiveTab);
+        pendingBscTabSyncRef.current = effectiveTab;
+        try {
+          window.sessionStorage.setItem('bph_bsc_tab', effectiveTab);
+        } catch {
+          // ignore storage errors
+        }
+      } else if (nextModule === 'goals') {
+        if (resolved.intent.focusGoalId != null) {
+          setFocusGoalId(resolved.intent.focusGoalId);
+        }
+        if (resolved.intent.createForObjectiveId != null) {
+          setGoalCreateForObjectiveId(resolved.intent.createForObjectiveId);
+        }
+      } else if (nextModule === 'actions') {
+        if (resolved.intent.focusActionId != null) {
+          setFocusActionId(resolved.intent.focusActionId);
+        }
+        if (resolved.intent.createForGoalId != null) {
+          setActionCreateForGoalId(resolved.intent.createForGoalId);
+        }
+        if (resolved.intent.createForObjectiveId != null) {
+          setActionCreateForObjectiveId(resolved.intent.createForObjectiveId);
+        }
+      }
+
+      setActiveModule(nextModule);
+      if (resolved.navigation.diagnosticsView) {
+        setDiagnosticsView(resolved.navigation.diagnosticsView);
+      }
+      syncUrl(
+        resolved.navigation.canonicalPath,
+        Boolean(resolved.navigation.redirectedFrom)
+      );
+    },
+    [activeUsarBsc, clearNavigationIntents, syncUrl]
+  );
+
+  // Sync AppShell activeBscSubTab after BscModule consumes bph_bsc_tab (resolves Minor #1 of M2)
+  useEffect(() => {
+    if (activeModule !== 'bsc' && activeModule !== 'strategy') return;
+    const targetTab = pendingBscTabSyncRef.current;
+    if (!targetTab) return;
+    pendingBscTabSyncRef.current = null;
+    window.dispatchEvent(new CustomEvent<BscSubTab>('bph:bsc-tab', { detail: targetTab }));
+  }, [activeModule, bscInitialSubTab]);
 
   // Normalize initial legacy URL (e.g. /mindmap, /gamification, /operations) on mount
   useEffect(() => {
@@ -163,11 +254,19 @@ function MainApp() {
   // Listen to browser back/forward navigation
   useEffect(() => {
     const onPopState = () => {
+      clearNavigationIntents();
       if (user?.role === 'CLIENT') {
         syncUrl('/portal', true);
         return;
       }
       const resolved = resolveRoutePath(window.location.pathname, activeUsarBsc);
+      if (resolved.module !== 'bsc' && resolved.module !== 'strategy') {
+        try {
+          window.sessionStorage.removeItem('bph_bsc_tab');
+        } catch {
+          // ignore storage errors
+        }
+      }
       setActiveModule(resolved.module);
       if (resolved.diagnosticsView) {
         setDiagnosticsView(resolved.diagnosticsView);
@@ -178,7 +277,7 @@ function MainApp() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [activeUsarBsc, syncUrl, user?.role]);
+  }, [activeUsarBsc, clearNavigationIntents, syncUrl, user?.role]);
 
   // Guard BSC route whenever active company does not have usarBsc enabled
   useEffect(() => {
@@ -202,8 +301,9 @@ function MainApp() {
       setUser(null);
       setCompanies([]);
       setActiveCompanyId(null);
+      clearNavigationIntents();
     });
-  }, []);
+  }, [clearNavigationIntents]);
 
   const loadCompanies = useCallback(async (selectId?: number) => {
     const list = await apiFetch<Company[]>('/api/companies');
@@ -252,9 +352,10 @@ function MainApp() {
     setUser(null);
     setCompanies([]);
     setActiveCompanyId(null);
+    clearNavigationIntents();
     setActiveModule('portfolio');
     syncUrl(wasClient ? '/portal' : '/', true);
-  }, [syncUrl, user?.role]);
+  }, [clearNavigationIntents, syncUrl, user?.role]);
 
   const handleSelectCompany = useCallback(
     (
@@ -262,6 +363,7 @@ function MainApp() {
       targetModule?: NavModule,
       opts?: { dashboardTab?: 'executive' | 'goals' | 'client_portal' }
     ) => {
+      clearNavigationIntents();
       setActiveCompanyId(companyId);
       if (opts?.dashboardTab) {
         setDashboardInitialTab(opts.dashboardTab);
@@ -274,7 +376,7 @@ function MainApp() {
         syncUrl(resolved.canonicalPath, Boolean(resolved.redirectedFrom));
       }
     },
-    [companies, syncUrl]
+    [clearNavigationIntents, companies, syncUrl]
   );
 
   const handleEditGoalForIndicator = useCallback(
@@ -366,6 +468,9 @@ function MainApp() {
           onConsumeIntent={() => setCompanyModalIntent(null)}
         />
       );
+    }
+    if (activeModule === 'integrations') {
+      return <IntegrationsAiModule companies={companies} />;
     }
     if (activeModule === 'settings') {
       return (
@@ -496,6 +601,27 @@ function MainApp() {
             mode="strategy"
             onCompanyUpdated={() => loadCompanies(activeCompany.id)}
             onNavigateModule={(m) => navigateTo(m)}
+            onNavigateWithIntent={navigateWithIntent}
+            focusObjectiveId={focusObjectiveId}
+            onConsumeFocusObjective={() => setFocusObjectiveId(null)}
+            initialSubTab={bscInitialSubTab}
+            onConsumeInitialSubTab={() => setBscInitialSubTab(null)}
+            onDataChanged={bumpRefresh}
+            onNavigateToGoals={(opts) =>
+              navigateWithIntent(
+                buildGoalIntent({
+                  createForObjectiveId: opts?.createForObjectiveId ?? opts?.objectiveId,
+                })
+              )
+            }
+            onNavigateToActions={(opts) =>
+              navigateWithIntent(
+                buildActionIntent({
+                  createForGoalId: opts?.createForGoalId ?? opts?.goalId,
+                  createForObjectiveId: opts?.createForObjectiveId ?? opts?.objectiveId,
+                })
+              )
+            }
           />
         );
       case 'bsc':
@@ -506,6 +632,27 @@ function MainApp() {
             mode={activeCompany.usarBsc ? 'bsc' : 'strategy'}
             onCompanyUpdated={() => loadCompanies(activeCompany.id)}
             onNavigateModule={(m) => navigateTo(m)}
+            onNavigateWithIntent={navigateWithIntent}
+            focusObjectiveId={focusObjectiveId}
+            onConsumeFocusObjective={() => setFocusObjectiveId(null)}
+            initialSubTab={bscInitialSubTab}
+            onConsumeInitialSubTab={() => setBscInitialSubTab(null)}
+            onDataChanged={bumpRefresh}
+            onNavigateToGoals={(opts) =>
+              navigateWithIntent(
+                buildGoalIntent({
+                  createForObjectiveId: opts?.createForObjectiveId ?? opts?.objectiveId,
+                })
+              )
+            }
+            onNavigateToActions={(opts) =>
+              navigateWithIntent(
+                buildActionIntent({
+                  createForGoalId: opts?.createForGoalId ?? opts?.goalId,
+                  createForObjectiveId: opts?.createForObjectiveId ?? opts?.objectiveId,
+                })
+              )
+            }
           />
         );
       case 'goals':
@@ -515,14 +662,20 @@ function MainApp() {
             companyId={activeCompany.id}
             year={year}
             month={month}
+            usarBsc={activeUsarBsc}
             onChangePeriod={(y, m) => {
               setYear(y);
               setMonth(m);
             }}
             onDataChanged={bumpRefresh}
             onNavigate={navigateTo}
+            onNavigateWithIntent={navigateWithIntent}
             focusIndicatorId={goalFocusIndicatorId}
             onConsumeFocusIndicator={() => setGoalFocusIndicatorId(null)}
+            focusGoalId={focusGoalId}
+            onConsumeFocusGoal={() => setFocusGoalId(null)}
+            createForObjectiveId={goalCreateForObjectiveId}
+            onConsumeCreateForObjective={() => setGoalCreateForObjectiveId(null)}
           />
         );
       case 'actions':
@@ -532,7 +685,16 @@ function MainApp() {
             companyId={activeCompany.id}
             year={year}
             month={month}
+            usarBsc={activeUsarBsc}
+            onDataChanged={bumpRefresh}
             onNavigate={navigateTo}
+            onNavigateWithIntent={navigateWithIntent}
+            focusActionId={focusActionId}
+            onConsumeFocusAction={() => setFocusActionId(null)}
+            createForGoalId={actionCreateForGoalId}
+            onConsumeCreateForGoal={() => setActionCreateForGoalId(null)}
+            createForObjectiveId={actionCreateForObjectiveId}
+            onConsumeCreateForObjective={() => setActionCreateForObjectiveId(null)}
           />
         );
       case 'meetings':
@@ -570,9 +732,13 @@ function MainApp() {
       user={user}
       companies={companies}
       activeCompanyId={activeCompanyId}
-      onChangeCompany={(id) => setActiveCompanyId(id)}
+      onChangeCompany={(id) => {
+        clearNavigationIntents();
+        setActiveCompanyId(id);
+      }}
       activeModule={activeModule}
       onChangeModule={navigateTo}
+      onNavigateWithIntent={navigateWithIntent}
       diagnosticsView={diagnosticsView}
       year={year}
       month={month}

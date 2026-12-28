@@ -173,6 +173,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const edgeLabelInputRef = useRef<HTMLInputElement | null>(null);
 
   const [maps, setMaps] = useState<MindMapData[]>([]);
   const [activeMapId, setActiveMapId] = useState<number | null>(null);
@@ -3431,6 +3432,14 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
               setSelectedNodeIds([]);
               setInspectorOpen(true);
             }}
+            onEdgeDoubleClick={(_e, edge) => {
+              setSelectedEdgeId(edge.id);
+              setSelectedNodeIds([]);
+              requestAnimationFrame(() => {
+                edgeLabelInputRef.current?.focus();
+                edgeLabelInputRef.current?.select();
+              });
+            }}
             onNodeDragStart={handleNodeDragStart}
             onNodeDragStop={handleNodeDragStop}
             onConnect={handleConnect}
@@ -4155,6 +4164,82 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
               </button>
             </div>
           )}
+
+          {/* Selected Edge Quick Label & Sim/Não Bar */}
+          {selectedEdge &&
+            !isPlacementTool &&
+            activeTool === 'select' &&
+            !photoBarOpen && (
+              <div
+                data-export-ignore="true"
+                data-testid="edge-quick-edit-bar"
+                className="absolute top-[60px] left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/95 dark:bg-[#14141A]/95 text-white border border-[#C99D2E]/45 shadow-xl text-xs whitespace-nowrap no-print max-w-[95vw] overflow-x-auto"
+              >
+                <span className="text-[11px] font-semibold text-[#F0D078] shrink-0">
+                  Seta:
+                </span>
+                <input
+                  ref={edgeLabelInputRef}
+                  type="text"
+                  data-edge-quick-label
+                  value={selectedEdge.label || ''}
+                  onChange={(e) => handleUpdateEdge(selectedEdge.id, { label: e.target.value })}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter' || e.key === 'Escape') {
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  placeholder="Rótulo da seta (ex: Sim, Não...)"
+                  className="w-40 h-6 px-2 rounded-md bg-white/10 border border-white/15 focus:border-[#C99D2E] text-xs text-white placeholder:text-slate-400 outline-none"
+                />
+                {(
+                  [
+                    { label: 'Sim', color: '#10B981' },
+                    { label: 'Não', color: '#F43F5E' },
+                    { label: 'Aprovado', color: '#10B981' },
+                    { label: 'Revisar', color: '#F59E0B' },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    data-edge-preset={preset.label}
+                    onClick={() =>
+                      handleUpdateEdge(selectedEdge.id, {
+                        label: preset.label,
+                        color: preset.color,
+                      })
+                    }
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                      selectedEdge.label === preset.label
+                        ? 'bg-[#C99D2E] text-slate-950'
+                        : 'bg-white/10 hover:bg-white/20 text-slate-100'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                {selectedEdge.label && (
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateEdge(selectedEdge.id, { label: '' })}
+                    className="px-1.5 py-0.5 rounded-md bg-white/5 hover:bg-white/15 text-[11px] text-slate-300 cursor-pointer"
+                    title="Limpar rótulo da seta"
+                  >
+                    Limpar
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedEdgeId(null)}
+                  className="p-1 text-slate-400 hover:text-white cursor-pointer shrink-0"
+                  title="Fechar barra da seta"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
           {/* Sequence Models Template Sub-Bar */}
           {activeTool === 'sequence' && (

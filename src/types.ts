@@ -16,6 +16,7 @@ export type NavModule =
   | 'actions'
   | 'meetings'
   | 'reports'
+  | 'integrations'
   | 'settings';
 
 export type BscPerspectiveKey =

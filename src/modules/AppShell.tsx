@@ -27,6 +27,7 @@ import {
   Settings,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   Stethoscope,
   Sun,
   Target,
@@ -42,6 +43,7 @@ import type {
 } from '../types';
 import { FEATURES } from '../config/features';
 import {
+  FOOTER_INTEGRATIONS_ITEM,
   FOOTER_SETTINGS_ITEM,
   buildActionIntent,
   buildObjectiveIntent,
@@ -96,6 +98,7 @@ const NAV_ICON_BY_KEY: Record<NavModule, React.ComponentType<{ className?: strin
   actions: CheckSquare,
   meetings: CalendarClock,
   reports: FileBarChart2,
+  integrations: Sparkles,
   settings: Settings,
 };
 
@@ -142,6 +145,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [okrMenuOpen, setOkrMenuOpen] = useState(true);
   const [activeBscSubTab, setActiveBscSubTab] = useState<BscSubTab>('map');
   const prevModuleRef = useRef<NavModule>(activeModule);
+  const prevCompanyIdRef = useRef<number | null>(activeCompanyId);
   const [hudXp, setHudXp] = useState<{
     leadXp: number;
     totalXp: number;
@@ -258,8 +262,13 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   useEffect(() => {
     const prev = prevModuleRef.current;
+    const prevCompanyId = prevCompanyIdRef.current;
     prevModuleRef.current = activeModule;
-    if (prev !== activeModule && (activeModule === 'bsc' || activeModule === 'strategy')) {
+    prevCompanyIdRef.current = activeCompanyId;
+    if (
+      (prev !== activeModule || prevCompanyId !== activeCompanyId) &&
+      (activeModule === 'bsc' || activeModule === 'strategy')
+    ) {
       let pendingTab: string | null = null;
       try {
         pendingTab = window.sessionStorage.getItem('bph_bsc_tab');
@@ -274,7 +283,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     } else if (!usarBsc && activeBscSubTab === 'map') {
       setActiveBscSubTab('planning');
     }
-  }, [activeModule, usarBsc, activeBscSubTab]);
+  }, [activeModule, activeCompanyId, usarBsc, activeBscSubTab]);
 
   const visibleNavItems = getVisibleNavItems(usarBsc);
   const years = [2024, 2025, 2026, 2027];
@@ -474,9 +483,29 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   const renderFooterSettings = (isMobile = false) => {
+    const isIntActive = activeModule === FOOTER_INTEGRATIONS_ITEM.key;
     const isActive = activeModule === FOOTER_SETTINGS_ITEM.key;
     return (
-      <div className="p-2.5 border-t border-slate-200 dark:border-white/[0.07]">
+      <div className="p-2.5 border-t border-slate-200 dark:border-white/[0.07] space-y-1">
+        <button
+          type="button"
+          onClick={() => {
+            onChangeModule(FOOTER_INTEGRATIONS_ITEM.key);
+            setMobileMenuOpen(false);
+          }}
+          title={collapsed && !isMobile ? FOOTER_INTEGRATIONS_ITEM.label : undefined}
+          aria-current={isIntActive ? 'page' : undefined}
+          className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] transition-all cursor-pointer ${
+            isIntActive
+              ? 'bg-gradient-to-r from-[#D4AF37]/20 via-[#D4AF37]/8 to-transparent text-[#75530B] dark:text-[#F0D078] border border-[#D4AF37]/35 font-semibold'
+              : 'border border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-white/[0.04] hover:text-slate-900 dark:hover:text-slate-100 font-medium'
+          } ${collapsed && !isMobile ? 'justify-center px-2' : ''}`}
+        >
+          <Sparkles className={`w-4 h-4 shrink-0 ${isIntActive ? 'text-[#B6881D] dark:text-[#E5C158]' : ''}`} />
+          {(!collapsed || isMobile) && (
+            <span className="truncate">{FOOTER_INTEGRATIONS_ITEM.label}</span>
+          )}
+        </button>
         <button
           type="button"
           onClick={() => {

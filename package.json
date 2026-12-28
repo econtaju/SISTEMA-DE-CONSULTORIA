@@ -3,14 +3,18 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "bin": {
+    "consultoria": "./cli/consultoria.ts"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "NODE_ENV=production tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
+    "cli": "tsx cli/consultoria.ts",
     "lint": "tsc --noEmit",
-    "test": "tsx --test server/dal/sqlDialect.test.ts server/accessPolicy.test.ts server/okrCascadeService.test.ts src/utils/navigation.test.ts src/utils/goalTargetResolver.test.ts src/utils/clientPortalEngine.test.ts src/utils/workflowConnectionsEngine.test.ts src/utils/backupRetention.test.ts src/utils/mindMapLlmBridge.test.ts src/utils/whiteboardEngine.test.ts src/utils/calcEngine.test.ts src/utils/imageAnnotationEngine.test.ts src/utils/okrCascadeEngine.test.ts src/utils/engines.test.ts src/utils/gamificationEngine.test.ts"
+    "test": "tsx --test server/dal/sqlDialect.test.ts server/accessPolicy.test.ts server/okrCascadeService.test.ts server/aiPlatform.test.ts src/utils/navigation.test.ts src/utils/goalTargetResolver.test.ts src/utils/clientPortalEngine.test.ts src/utils/workflowConnectionsEngine.test.ts src/utils/backupRetention.test.ts src/utils/mindMapLlmBridge.test.ts src/utils/whiteboardEngine.test.ts src/utils/calcEngine.test.ts src/utils/imageAnnotationEngine.test.ts src/utils/okrCascadeEngine.test.ts src/utils/engines.test.ts src/utils/gamificationEngine.test.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
