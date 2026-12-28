@@ -228,16 +228,16 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
     setLoading(true);
     try {
       const [ov, ints, mcp, logs, appRes, whRes] = await Promise.all([
-        apiFetch<OverviewData>('/integrations/overview'),
-        apiFetch<{ integrations: IntegrationItem[] }>('/integrations'),
-        apiFetch<{ tools: McpToolItem[] }>('/mcp/tools'),
-        apiFetch<{ logs: AuditLogItem[] }>('/integrations/audit-logs?limit=100'),
-        apiFetch<{ approvals: ApprovalItem[] }>('/integrations/approvals'),
+        apiFetch<OverviewData>('/api/integrations/overview'),
+        apiFetch<{ integrations: IntegrationItem[] }>('/api/integrations'),
+        apiFetch<{ tools: McpToolItem[] }>('/api/mcp/tools'),
+        apiFetch<{ logs: AuditLogItem[] }>('/api/integrations/audit-logs?limit=100'),
+        apiFetch<{ approvals: ApprovalItem[] }>('/api/integrations/approvals'),
         apiFetch<{
           availableEvents: { id: string; label: string }[];
           webhooks: WebhookItem[];
           deliveries: WebhookDeliveryItem[];
-        }>('/integrations/webhooks'),
+        }>('/api/integrations/webhooks'),
       ]);
       setOverview(ov);
       setIntegrations(ints.integrations || []);
@@ -265,7 +265,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
     if (auditFilterCompany) params.set('companyId', auditFilterCompany);
     try {
       const res = await apiFetch<{ logs: AuditLogItem[] }>(
-        `/integrations/audit-logs?${params.toString()}`
+        `/api/integrations/audit-logs?${params.toString()}`
       );
       setAuditLogs(res.logs || []);
     } catch (err) {
@@ -283,7 +283,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
     setTestResult(null);
     try {
       const res = await apiFetch<{ status: string; apiVersion: string; timestamp: string }>(
-        '/v1/health'
+        '/api/v1/health'
       );
       setTestResult({
         ok: true,
@@ -301,7 +301,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
         status: string;
         protocolVersion: string;
         toolsCount: number;
-      }>('/mcp');
+      }>('/api/mcp');
       setTestResult({
         ok: true,
         text: `MCP Streamable HTTP pronto (protocolo ${res.protocolVersion} · ${res.toolsCount} ferramentas).`,
@@ -320,7 +320,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
     setSaving(true);
     try {
       const res = await apiFetch<{ integration: IntegrationItem; plainToken: string }>(
-        '/integrations',
+        '/api/integrations',
         {
           method: 'POST',
           body: JSON.stringify({
@@ -350,7 +350,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
   const handleToggleStatus = async (item: IntegrationItem) => {
     const nextStatus = item.status === 'active' ? 'disabled' : 'active';
     try {
-      await apiFetch(`/integrations/${item.id}`, {
+      await apiFetch(`/api/integrations/${item.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ status: nextStatus }),
       });
@@ -363,7 +363,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
 
   const handleRotateToken = async (item: IntegrationItem) => {
     try {
-      const res = await apiFetch<{ plainToken: string }>(`/integrations/${item.id}/rotate`, {
+      const res = await apiFetch<{ plainToken: string }>(`/api/integrations/${item.id}/rotate`, {
         method: 'POST',
       });
       setCreatedTokenSecret(res.plainToken);
@@ -376,7 +376,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
 
   const handleRevoke = async (item: IntegrationItem) => {
     try {
-      await apiFetch(`/integrations/${item.id}/revoke`, { method: 'POST' });
+      await apiFetch(`/api/integrations/${item.id}/revoke`, { method: 'POST' });
       toast.success(`Integração "${item.name}" revogada permanentemente.`);
       await loadAll();
     } catch (err) {
@@ -386,7 +386,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
 
   const handleApproveProposal = async (id: number) => {
     try {
-      await apiFetch(`/integrations/approvals/${id}/approve`, { method: 'POST', body: JSON.stringify({}) });
+      await apiFetch(`/api/integrations/approvals/${id}/approve`, { method: 'POST', body: JSON.stringify({}) });
       toast.success(`Proposta #${id} aprovada e executada com sucesso!`);
       await loadAll();
     } catch (err) {
@@ -396,7 +396,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
 
   const handleRejectProposal = async (id: number) => {
     try {
-      await apiFetch(`/integrations/approvals/${id}/reject`, {
+      await apiFetch(`/api/integrations/approvals/${id}/reject`, {
         method: 'POST',
         body: JSON.stringify({ decisionNotes: 'Rejeitada na Central de Integrações' }),
       });
@@ -414,7 +414,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
       return;
     }
     try {
-      const res = await apiFetch<{ secretKey: string }>('/integrations/webhooks', {
+      const res = await apiFetch<{ secretKey: string }>('/api/integrations/webhooks', {
         method: 'POST',
         body: JSON.stringify({
           name: whName.trim(),
@@ -436,7 +436,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
   const handleTestWebhook = async (id: number) => {
     try {
       const res = await apiFetch<{ success: boolean; responseStatus: number | null; errorMessage: string }>(
-        `/integrations/webhooks/${id}/test`,
+        `/api/integrations/webhooks/${id}/test`,
         { method: 'POST' }
       );
       if (res.success) {
@@ -452,7 +452,7 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
 
   const handleDeleteWebhook = async (id: number) => {
     try {
-      await apiFetch(`/integrations/webhooks/${id}`, { method: 'DELETE' });
+      await apiFetch(`/api/integrations/webhooks/${id}`, { method: 'DELETE' });
       toast.success('Webhook removido.');
       await loadAll();
     } catch (err) {
