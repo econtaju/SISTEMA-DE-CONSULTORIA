@@ -1,0 +1,15 @@
+{
+  "name": "@bph/consultoria-cli",
+  "version": "1.0.0",
+  "description": "CLI oficial da plataforma BPH Consultoria para consulta, simulação e operação autorizada via API v1 (compatível com agentes de IA).",
+  "type": "module",
+  "bin": {
+    "consultoria": "./dist/consultoria.mjs"
+  },
+  "files": [
+    "dist/consultoria.mjs"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

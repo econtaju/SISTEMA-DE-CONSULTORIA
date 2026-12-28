@@ -625,6 +625,59 @@ export async function initializeDatabase(): Promise<void> {
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(owner_id, idempotency_key, method, path)
     );
+
+    -- Fila de Aprovação Human-in-the-Loop (HITL) para operações propostas por agentes de IA
+    CREATE TABLE IF NOT EXISTS ai_approval_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      integration_id INTEGER DEFAULT NULL REFERENCES ai_integrations(id) ON DELETE SET NULL,
+      integration_name TEXT DEFAULT '',
+      company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      module TEXT NOT NULL,
+      action_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      rationale TEXT DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'pending',
+      decision_notes TEXT DEFAULT '',
+      decided_by_name TEXT DEFAULT '',
+      decided_at TEXT DEFAULT NULL,
+      execution_result_json TEXT DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_approvals_owner_status ON ai_approval_requests(owner_id, status, created_at);
+
+    -- Webhooks de eventos de consultoria (n8n, Slack, WhatsApp, automações externas)
+    CREATE TABLE IF NOT EXISTS ai_webhooks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      secret_key TEXT NOT NULL,
+      events_json TEXT NOT NULL DEFAULT '[]',
+      company_id INTEGER DEFAULT NULL REFERENCES companies(id) ON DELETE CASCADE,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      last_triggered_at TEXT DEFAULT NULL,
+      last_status_code INTEGER DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_webhooks_owner ON ai_webhooks(owner_id, is_active);
+
+    -- Histórico de entregas de Webhooks
+    CREATE TABLE IF NOT EXISTS ai_webhook_deliveries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      webhook_id INTEGER NOT NULL REFERENCES ai_webhooks(id) ON DELETE CASCADE,
+      event_name TEXT NOT NULL,
+      company_id INTEGER DEFAULT NULL,
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      response_status INTEGER DEFAULT NULL,
+      success INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_webhook_deliveries_hook ON ai_webhook_deliveries(webhook_id, created_at);
   `);
 
   // Safe non-destructive column migrations for existing databases

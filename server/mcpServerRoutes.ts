@@ -9,6 +9,11 @@ import {
   type AiRequest,
 } from './aiAuthService.ts';
 import * as aiService from './aiPlatformService.ts';
+import {
+  PROPOSAL_ACTION_TYPES,
+  createApprovalProposal,
+  type ProposalActionType,
+} from './aiWebhookAndApprovalService.ts';
 
 export interface McpToolSpec {
   name: string;
@@ -701,6 +706,33 @@ export const MCP_TOOLS_CATALOG: McpToolSpec[] = [
       aiService.getExecutiveReport(p, reqCompanyId(a), {
         year: a.year ? Number(a.year) : undefined,
         month: a.month ? Number(a.month) : undefined,
+      }),
+  },
+
+  // ---- APROVAÇÃO HUMANA (HITL) ----
+  {
+    name: 'propor_operacao_critica',
+    description:
+      'Envia uma proposta de alteração (criar ação 5W2H, criar objetivo, ajustar meta/KR, lançar indicador, registrar diagnóstico ou atualizar Raio-X) para a fila de aprovação humana na Central de Integrações e IA antes de efetivar no sistema.',
+    module: 'companies',
+    accessType: 'write',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        companyId: { type: 'integer' },
+        actionType: { type: 'string', enum: [...PROPOSAL_ACTION_TYPES] },
+        title: { type: 'string', description: 'Resumo claro da alteração proposta' },
+        rationale: { type: 'string', description: 'Justificativa analítica baseada nos dados da empresa' },
+        payload: { type: 'object', description: 'Parâmetros da operação a executar após aprovação' },
+      },
+      required: ['companyId', 'actionType', 'title', 'payload'],
+    },
+    handler: (p, a) =>
+      createApprovalProposal(p, reqCompanyId(a), {
+        actionType: String(a.actionType) as ProposalActionType,
+        title: String(a.title || ''),
+        rationale: typeof a.rationale === 'string' ? a.rationale : '',
+        payload: (a.payload && typeof a.payload === 'object' ? a.payload : {}) as Record<string, unknown>,
       }),
   },
 ];

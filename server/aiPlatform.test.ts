@@ -315,3 +315,101 @@ test('Audit sanitizer redacts secrets and CLI argument parser handles flags clea
   assert.equal(parsed.flags['dry-run'], true);
   assert.equal(parsed.flags.json, true);
 });
+
+test('HITL approval queue lets read-only agents propose operations and executes on human approval with signed webhook delivery', async () => {
+  const http = await import('node:http');
+  const { signWebhookPayload } = await import('./aiWebhookAndApprovalService.ts');
+
+  // Spin up local mock webhook receiver
+  const receivedEvents: { event: string; sig: string; rawBody: string }[] = [];
+  const hookServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', () => {
+      receivedEvents.push({
+        event: String(req.headers['x-bph-event'] || ''),
+        sig: String(req.headers['x-bph-signature'] || ''),
+        rawBody: body,
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ received: true }));
+    });
+  });
+  await new Promise<void>((resolve) => hookServer.listen(0, resolve));
+  const hookPort = (hookServer.address() as AddressInfo).port;
+
+  try {
+    // 1. Register webhook subscribed to approval.requested & approval.decided
+    const whRes = await apiJson('/api/integrations/webhooks', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({
+        name: 'Mock Automação HITL',
+        url: `http://127.0.0.1:${hookPort}/hook`,
+        events: ['approval.requested', 'approval.decided'],
+      }),
+    });
+    assert.equal(whRes.status, 201);
+    const whSecret: string = whRes.body.secretKey;
+
+    // 2. Create read-only integration token
+    const roRes = await apiJson('/api/integrations', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ name: 'Agente Proponente', application: 'claude_code', allowAllCompanies: true }),
+    });
+    const roToken: string = roRes.body.plainToken;
+
+    // 3. Agent proposes an action via MCP tool propor_operacao_critica
+    const mcpProp = await apiJson('/api/mcp', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${roToken}` },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: {
+          name: 'propor_operacao_critica',
+          arguments: {
+            companyId: companyAId,
+            actionType: 'create_action_plan',
+            title: 'Revisar precificação linha premium',
+            rationale: 'Margem abaixo da meta nos últimos 2 meses',
+            payload: { title: 'Revisar precificação linha premium', who: 'Diretor Comercial', dueDate: '2026-12-31' },
+          },
+        },
+      }),
+    });
+    assert.equal(mcpProp.status, 200);
+    assert.equal(mcpProp.body.result.isError, false);
+    const proposalId: number = mcpProp.body.result.structuredContent.id;
+
+    // 4. Verify webhook received approval.requested with valid HMAC signature
+    const reqEv = receivedEvents.find((e) => e.event === 'approval.requested');
+    assert.ok(reqEv, 'Webhook should receive approval.requested');
+    assert.equal(reqEv.sig, signWebhookPayload(whSecret, reqEv.rawBody));
+
+    // 5. Consultant approves proposal -> executes createActionPlan
+    const approveRes = await apiJson(`/api/integrations/approvals/${proposalId}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userToken}` },
+      body: JSON.stringify({ decisionNotes: 'Aprovado para execução imediata' }),
+    });
+    assert.equal(approveRes.status, 200);
+    assert.equal(approveRes.body.status, 'approved');
+    assert.ok(approveRes.body.executionResult.id > 0);
+
+    // 6. Verify action now exists in companyA followups
+    const fuRes = await apiJson(`/api/v1/companies/${companyAId}/followups`, {
+      headers: { Authorization: `Bearer ${roToken}` },
+    });
+    assert.ok(
+      fuRes.body.actions.some((a: { title: string }) => a.title === 'Revisar precificação linha premium')
+    );
+
+    // 7. Verify webhook received approval.decided
+    assert.ok(receivedEvents.some((e) => e.event === 'approval.decided'));
+  } finally {
+    await new Promise<void>((resolve) => hookServer.close(() => resolve()));
+  }
+});

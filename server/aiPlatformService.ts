@@ -1,5 +1,6 @@
 import { dataAdapter } from './dal/index.ts';
 import { recalculateCompanyFormulas } from './db.ts';
+import { dispatchWebhookEvent } from './aiWebhookAndApprovalService.ts';
 import {
   assertAiAccess,
   getAuthorizedCompanyFilter,
@@ -648,6 +649,36 @@ export async function upsertMonthlyEntry(
 
   await recalculateCompanyFormulas(companyId, [input.year]);
 
+  void dispatchWebhookEvent(principal.ownerId, 'entry.upserted', companyId, {
+    indicatorId: indRow.id,
+    indicatorCode: indRow.code,
+    year: input.year,
+    month: input.month,
+    value: input.value,
+  });
+
+  // Check if indicator target was missed and dispatch indicator.out_of_target webhook
+  const indMeta = await dataAdapter.queryOne<{ target_value: number | null; direction: string }>(
+    `SELECT target_value, direction FROM indicators WHERE id = ?`,
+    [indRow.id]
+  );
+  if (indMeta && indMeta.target_value !== null) {
+    const targetVal = Number(indMeta.target_value);
+    const outOfTarget =
+      indMeta.direction === 'lower_better' ? input.value > targetVal : input.value < targetVal;
+    if (outOfTarget) {
+      void dispatchWebhookEvent(principal.ownerId, 'indicator.out_of_target', companyId, {
+        indicatorId: indRow.id,
+        indicatorCode: indRow.code,
+        indicatorName: indRow.name,
+        year: input.year,
+        month: input.month,
+        value: input.value,
+        targetValue: targetVal,
+      });
+    }
+  }
+
   await recordAiAuditLog({
     principal,
     channel: principal.channel,
@@ -1223,6 +1254,12 @@ export async function updateKeyResultProgress(
   );
 
   await recomputeOkrCascadeForCompany(companyId);
+
+  void dispatchWebhookEvent(principal.ownerId, 'okr.updated', companyId, {
+    goalId,
+    currentValue: nextCurrent,
+    targetValue: nextTarget,
+  });
 
   await recordAiAuditLog({
     principal,

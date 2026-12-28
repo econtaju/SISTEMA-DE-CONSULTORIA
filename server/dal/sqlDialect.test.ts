@@ -18,7 +18,7 @@ test('resolves unique schema-qualified and prefixed table names for Supabase iso
     resolveQualifiedTableName('monthly_entries', 'bph_consultoria', 'bph_'),
     '"bph_consultoria"."bph_monthly_entries"'
   );
-  assert.equal(BPH_TABLES.length, 39);
+  assert.equal(BPH_TABLES.length, 42);
 });
 
 test('rejects unsafe PostgreSQL identifiers', () => {

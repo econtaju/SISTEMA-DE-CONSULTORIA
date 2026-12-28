@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  Bell,
   Bot,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   Code2,
   Copy,
   KeyRound,
   Plus,
   RefreshCw,
+  Send,
   Shield,
   ShieldAlert,
   Sparkles,
@@ -21,7 +24,7 @@ import { apiFetch } from '../services/api';
 import { useToast } from '../components/ui/Toast';
 import type { Company } from '../types';
 
-type SubTab = 'overview' | 'api' | 'mcp' | 'cli' | 'connections' | 'audit';
+type SubTab = 'overview' | 'api' | 'mcp' | 'cli' | 'connections' | 'approvals' | 'webhooks' | 'audit';
 
 interface ModulePerm {
   read: boolean;
@@ -74,6 +77,48 @@ interface AuditLogItem {
   createdAt: string;
 }
 
+interface ApprovalItem {
+  id: number;
+  integrationName: string;
+  companyId: number;
+  companyName: string;
+  module: string;
+  actionType: string;
+  title: string;
+  rationale: string;
+  payload: Record<string, unknown>;
+  status: 'pending' | 'approved' | 'rejected' | 'failed';
+  decisionNotes: string;
+  decidedByName: string;
+  decidedAt: string | null;
+  createdAt: string;
+}
+
+interface WebhookItem {
+  id: number;
+  name: string;
+  url: string;
+  events: string[];
+  companyId: number | null;
+  companyName: string | null;
+  isActive: boolean;
+  lastTriggeredAt: string | null;
+  lastStatusCode: number | null;
+  createdAt: string;
+}
+
+interface WebhookDeliveryItem {
+  id: number;
+  webhookId: number;
+  webhookName: string;
+  eventName: string;
+  responseStatus: number | null;
+  success: boolean;
+  errorMessage: string;
+  durationMs: number;
+  createdAt: string;
+}
+
 interface OverviewData {
   apiStatus: string;
   mcpStatus: string;
@@ -82,6 +127,8 @@ interface OverviewData {
   activeIntegrationsCount: number;
   totalIntegrationsCount: number;
   totalOperationsCount: number;
+  pendingApprovalsCount?: number;
+  activeWebhooksCount?: number;
   recentErrorsCount: number;
   modules: { key: string; label: string }[];
   recentConnections: IntegrationItem[];
@@ -130,6 +177,18 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
   const [integrations, setIntegrations] = useState<IntegrationItem[]>([]);
   const [mcpTools, setMcpTools] = useState<McpToolItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  const [webhooks, setWebhooks] = useState<WebhookItem[]>([]);
+  const [webhookDeliveries, setWebhookDeliveries] = useState<WebhookDeliveryItem[]>([]);
+  const [availableWebhookEvents, setAvailableWebhookEvents] = useState<{ id: string; label: string }[]>([]);
+  const [whName, setWhName] = useState('');
+  const [whUrl, setWhUrl] = useState('');
+  const [whCompanyId, setWhCompanyId] = useState('');
+  const [whEvents, setWhEvents] = useState<string[]>([
+    'indicator.out_of_target',
+    'approval.requested',
+  ]);
+  const [createdWebhookSecret, setCreatedWebhookSecret] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -168,16 +227,26 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, ints, mcp, logs] = await Promise.all([
+      const [ov, ints, mcp, logs, appRes, whRes] = await Promise.all([
         apiFetch<OverviewData>('/integrations/overview'),
         apiFetch<{ integrations: IntegrationItem[] }>('/integrations'),
         apiFetch<{ tools: McpToolItem[] }>('/mcp/tools'),
         apiFetch<{ logs: AuditLogItem[] }>('/integrations/audit-logs?limit=100'),
+        apiFetch<{ approvals: ApprovalItem[] }>('/integrations/approvals'),
+        apiFetch<{
+          availableEvents: { id: string; label: string }[];
+          webhooks: WebhookItem[];
+          deliveries: WebhookDeliveryItem[];
+        }>('/integrations/webhooks'),
       ]);
       setOverview(ov);
       setIntegrations(ints.integrations || []);
       setMcpTools(mcp.tools || []);
       setAuditLogs(logs.logs || []);
+      setApprovals(appRes.approvals || []);
+      setWebhooks(whRes.webhooks || []);
+      setWebhookDeliveries(whRes.deliveries || []);
+      setAvailableWebhookEvents(whRes.availableEvents || []);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Erro ao carregar Central de Integrações.');
     } finally {
@@ -315,6 +384,82 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
     }
   };
 
+  const handleApproveProposal = async (id: number) => {
+    try {
+      await apiFetch(`/integrations/approvals/${id}/approve`, { method: 'POST', body: JSON.stringify({}) });
+      toast.success(`Proposta #${id} aprovada e executada com sucesso!`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao aprovar proposta.');
+    }
+  };
+
+  const handleRejectProposal = async (id: number) => {
+    try {
+      await apiFetch(`/integrations/approvals/${id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ decisionNotes: 'Rejeitada na Central de Integrações' }),
+      });
+      toast.success(`Proposta #${id} rejeitada.`);
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao rejeitar proposta.');
+    }
+  };
+
+  const handleCreateWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!whName.trim() || !whUrl.trim() || whEvents.length === 0) {
+      toast.error('Preencha nome, URL e ao menos um evento.');
+      return;
+    }
+    try {
+      const res = await apiFetch<{ secretKey: string }>('/integrations/webhooks', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: whName.trim(),
+          url: whUrl.trim(),
+          companyId: whCompanyId ? Number(whCompanyId) : null,
+          events: whEvents,
+        }),
+      });
+      setCreatedWebhookSecret(res.secretKey);
+      setWhName('');
+      setWhUrl('');
+      toast.success('Webhook cadastrado! Copie o segredo HMAC exibido.');
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao cadastrar webhook.');
+    }
+  };
+
+  const handleTestWebhook = async (id: number) => {
+    try {
+      const res = await apiFetch<{ success: boolean; responseStatus: number | null; errorMessage: string }>(
+        `/integrations/webhooks/${id}/test`,
+        { method: 'POST' }
+      );
+      if (res.success) {
+        toast.success(`Webhook respondeu HTTP ${res.responseStatus}!`);
+      } else {
+        toast.error(`Entrega falhou: ${res.errorMessage || `HTTP ${res.responseStatus}`}`);
+      }
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao testar webhook.');
+    }
+  };
+
+  const handleDeleteWebhook = async (id: number) => {
+    try {
+      await apiFetch(`/integrations/webhooks/${id}`, { method: 'DELETE' });
+      toast.success('Webhook removido.');
+      await loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao remover webhook.');
+    }
+  };
+
   const filteredTools = useMemo(() => {
     const q = toolSearch.trim().toLowerCase();
     if (!q) return mcpTools;
@@ -343,12 +488,16 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
     2
   );
 
-  const tabs: { id: SubTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  const pendingApprovalsCount = approvals.filter((a) => a.status === 'pending').length;
+
+  const tabs: { id: SubTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }[] = [
     { id: 'overview', label: 'Visão Geral', icon: Activity },
     { id: 'api', label: 'API REST v1', icon: Code2 },
     { id: 'mcp', label: 'Servidor MCP', icon: Bot },
     { id: 'cli', label: 'CLI (consultoria)', icon: Terminal },
     { id: 'connections', label: 'Conexões & Permissões', icon: KeyRound },
+    { id: 'approvals', label: 'Aprovações (HITL)', icon: ClipboardCheck, badge: pendingApprovalsCount },
+    { id: 'webhooks', label: 'Webhooks', icon: Bell, badge: webhooks.filter((w) => w.isActive).length },
     { id: 'audit', label: 'Auditoria', icon: Shield },
   ];
 
@@ -440,6 +589,15 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
             >
               <Icon className="w-3.5 h-3.5" />
               {t.label}
+              {t.badge && t.badge > 0 ? (
+                <span
+                  className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    active ? 'bg-slate-950/20 text-slate-950' : 'bg-[#C99D2E]/20 text-[#9A7214] dark:text-[#F0D078]'
+                  }`}
+                >
+                  {t.badge}
+                </span>
+              ) : null}
             </button>
           );
         })}
@@ -812,8 +970,12 @@ export const IntegrationsAiModule: React.FC<IntegrationsAiModuleProps> = ({ comp
           </div>
 
           <pre className="p-3.5 rounded-lg bg-slate-900 text-slate-100 font-mono text-[11px] overflow-x-auto leading-relaxed">
-{`# 1. Instalar / executar localmente
-npm link   # ou execute via: npm run cli -- <comando>
+{`# 1. Gerar pacote standalone (sem precisar de tsx ou clonar o projeto)
+npm run build:cli
+cd cli && npm pack        # gera bph-consultoria-cli-1.0.0.tgz instalável com: npm i -g *.tgz
+
+# Ou executar direto no repositório:
+npm run cli -- status
 
 # 2. Autenticar com token de integração
 consultoria login --url "${origin}" --token "SEU_TOKEN_BPH_INT"
@@ -1115,7 +1277,258 @@ consultoria acoes criar --empresa 1 --titulo "Revisar margem SKU A" --prazo 2026
         </div>
       )}
 
-      {/* TAB 6: AUDITORIA */}
+      {/* TAB 6: APROVAÇÕES HUMAN-IN-THE-LOOP (HITL) */}
+      {tab === 'approvals' && (
+        <div className="space-y-3 text-xs">
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14141A] p-4">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Fila de Aprovação Humana (Human-in-the-Loop)
+            </h2>
+            <p className="text-slate-500 mt-0.5">
+              Propostas enviadas por agentes de IA via <code>POST /api/v1/companies/:id/proposals</code> ou ferramenta MCP <code>propor_operacao_critica</code>. Nada é gravado nos módulos reais até sua aprovação.
+            </p>
+          </div>
+
+          {approvals.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 dark:border-white/15 p-8 text-center text-slate-500">
+              Nenhuma proposta de IA aguardando aprovação no momento.
+            </div>
+          ) : (
+            approvals.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14141A] p-4 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900 dark:text-white">
+                        #{item.id} · {item.title}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-white/10 font-mono text-[10px]">
+                        {item.actionType}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          item.status === 'pending'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : item.status === 'approved'
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {item.status === 'pending'
+                          ? 'Pendente'
+                          : item.status === 'approved'
+                          ? 'Aprovada'
+                          : item.status === 'rejected'
+                          ? 'Rejeitada'
+                          : 'Falhou'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Empresa: <strong>{item.companyName}</strong> · Origem: {item.integrationName} · {item.createdAt}
+                    </div>
+                  </div>
+
+                  {item.status === 'pending' && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleApproveProposal(item.id)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                      >
+                        Aprovar e Executar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRejectProposal(item.id)}
+                        className="px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 font-bold cursor-pointer"
+                      >
+                        Rejeitar
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {item.rationale && (
+                  <p className="text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#0D0D11] p-2.5 rounded-lg">
+                    <strong>Justificativa da IA:</strong> {item.rationale}
+                  </p>
+                )}
+
+                <pre className="p-2.5 rounded-lg bg-slate-900 text-slate-200 font-mono text-[11px] overflow-x-auto">
+                  {JSON.stringify(item.payload, null, 2)}
+                </pre>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* TAB 7: WEBHOOKS DE EVENTOS */}
+      {tab === 'webhooks' && (
+        <div className="space-y-4 text-xs">
+          {createdWebhookSecret && (
+            <div className="rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-[#C99D2E]/15 p-3.5 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-bold text-amber-900 dark:text-[#F0D078]">
+                  Segredo de Assinatura HMAC (Header X-BPH-Signature):
+                </div>
+                <code className="font-mono text-xs break-all">{createdWebhookSecret}</code>
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText('wh-secret', createdWebhookSecret)}
+                className="px-2.5 py-1.5 rounded-lg bg-[#C99D2E] text-slate-950 font-bold shrink-0 cursor-pointer"
+              >
+                Copiar
+              </button>
+            </div>
+          )}
+
+          <form
+            onSubmit={handleCreateWebhook}
+            className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14141A] p-4 space-y-3"
+          >
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Novo Webhook de Eventos (n8n, Slack, WhatsApp, Agentes)
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <input
+                type="text"
+                required
+                value={whName}
+                onChange={(e) => setWhName(e.target.value)}
+                placeholder="Nome (ex: Alerta Slack Diretoria)"
+                className="h-9 px-3 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0D0D11]"
+              />
+              <input
+                type="url"
+                required
+                value={whUrl}
+                onChange={(e) => setWhUrl(e.target.value)}
+                placeholder="https://seu-endpoint.com/webhook"
+                className="h-9 px-3 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0D0D11]"
+              />
+              <select
+                value={whCompanyId}
+                onChange={(e) => setWhCompanyId(e.target.value)}
+                className="h-9 px-3 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0D0D11]"
+              >
+                <option value="">Todas as empresas</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.tradeName}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {availableWebhookEvents.map((ev) => {
+                const checked = whEvents.includes(ev.id);
+                return (
+                  <label
+                    key={ev.id}
+                    className={`px-2.5 py-1 rounded-md border cursor-pointer flex items-center gap-1.5 ${
+                      checked
+                        ? 'border-[#C99D2E] bg-[#C99D2E]/15 text-slate-900 dark:text-[#F0D078]'
+                        : 'border-slate-200 dark:border-white/10'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setWhEvents((prev) =>
+                          prev.includes(ev.id)
+                            ? prev.filter((x) => x !== ev.id)
+                            : [...prev, ev.id]
+                        )
+                      }
+                    />
+                    <span>{ev.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-[#C99D2E] hover:bg-[#b58a24] text-slate-950 font-bold cursor-pointer"
+              >
+                Cadastrar Webhook
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            {webhooks.map((wh) => (
+              <div
+                key={wh.id}
+                className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14141A] p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                    <span>{wh.name}</span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px]">
+                      {wh.isActive ? 'Ativo' : 'Pausado'}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500 truncate">{wh.url}</div>
+                  <div className="text-[10px] text-slate-400">
+                    Eventos: {wh.events.join(', ')} · Último envio: {wh.lastTriggeredAt || 'Nunca'}
+                    {wh.lastStatusCode ? ` (HTTP ${wh.lastStatusCode})` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleTestWebhook(wh.id)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-[#C99D2E] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Send className="w-3 h-3" /> Testar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteWebhook(wh.id)}
+                    className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 font-semibold cursor-pointer"
+                  >
+                    Excluir
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {webhookDeliveries.length > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14141A] p-4">
+              <h4 className="font-bold text-slate-500 uppercase text-[11px] mb-2">
+                Últimas Entregas de Webhooks
+              </h4>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {webhookDeliveries.map((d) => (
+                  <div
+                    key={d.id}
+                    className="flex items-center justify-between gap-2 p-2 rounded bg-slate-50 dark:bg-white/[0.03] font-mono text-[11px]"
+                  >
+                    <span>
+                      {d.webhookName} · <strong>{d.eventName}</strong>
+                    </span>
+                    <span className={d.success ? 'text-emerald-600' : 'text-rose-500'}>
+                      {d.success ? `OK (${d.responseStatus})` : d.errorMessage || `HTTP ${d.responseStatus}`} · {d.durationMs}ms
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 8: AUDITORIA */}
       {tab === 'audit' && (
         <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#14141A] p-4 space-y-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">

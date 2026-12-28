@@ -18,6 +18,17 @@ import {
   type AiRequest,
 } from './aiAuthService.ts';
 import * as aiService from './aiPlatformService.ts';
+import {
+  PROPOSAL_ACTION_TYPES,
+  WEBHOOK_EVENTS,
+  approveAndExecuteProposal,
+  createApprovalProposal,
+  generateWebhookSecret,
+  isValidWebhookUrl,
+  listApprovalRequests,
+  rejectProposal,
+  sendTestWebhook,
+} from './aiWebhookAndApprovalService.ts';
 
 export const CLI_VERSION = '1.0.0';
 export const API_VERSION = '1.0.0';
@@ -628,6 +639,26 @@ v1.get('/companies/:companyId/reports/executive', async (req: AiRequest, res) =>
   }
 });
 
+// Human-in-the-Loop (HITL) Critical Operation Proposals
+const proposalSchema = z.object({
+  actionType: z.enum(PROPOSAL_ACTION_TYPES),
+  title: z.string().min(2),
+  rationale: z.string().optional(),
+  payload: z.record(z.string(), z.unknown()),
+});
+
+v1.post('/companies/:companyId/proposals', async (req: AiRequest, res) => {
+  try {
+    const companyId = parsePositiveInt(req.params.companyId, 'companyId');
+    const parsed = proposalSchema.parse(req.body);
+    await runWithIdempotency(req, res, 201, () =>
+      createApprovalProposal(req.aiPrincipal!, companyId, parsed)
+    );
+  } catch (err) {
+    sendAiError(res, err);
+  }
+});
+
 aiApiV1Router.use('/v1', v1);
 
 // ============================================================================
@@ -652,30 +683,39 @@ adminInt.get(
   asyncHandler(async (req: AuthRequest, res) => {
     assertCanManageIntegrations(req);
     const ownerId = req.user!.id;
-    const [intRows, recentLogs, errorLogs, totalOpsRow] = await Promise.all([
-      dataAdapter.queryAll<Record<string, unknown>>(
-        `SELECT * FROM ai_integrations WHERE owner_id = ? ORDER BY id DESC`,
-        [ownerId]
-      ),
-      dataAdapter.queryAll<Record<string, unknown>>(
-        `SELECT id, integration_name as "integrationName", actor_name as "actorName", channel,
-                company_id as "companyId", tool_name as "toolName", module, operation,
-                result_summary as "resultSummary", status, error_message as "errorMessage",
-                duration_ms as "durationMs", created_at as "createdAt"
-         FROM ai_audit_logs WHERE owner_id = ? ORDER BY id DESC LIMIT 15`,
-        [ownerId]
-      ),
-      dataAdapter.queryAll<Record<string, unknown>>(
-        `SELECT id, integration_name as "integrationName", channel, module, operation,
-                tool_name as "toolName", error_message as "errorMessage", created_at as "createdAt"
-         FROM ai_audit_logs WHERE owner_id = ? AND status IN ('error', 'denied') ORDER BY id DESC LIMIT 10`,
-        [ownerId]
-      ),
-      dataAdapter.queryOne<{ cnt: number }>(
-        `SELECT COUNT(*) as cnt FROM ai_audit_logs WHERE owner_id = ?`,
-        [ownerId]
-      ),
-    ]);
+    const [intRows, recentLogs, errorLogs, totalOpsRow, pendingApprovalsRow, activeWebhooksRow] =
+      await Promise.all([
+        dataAdapter.queryAll<Record<string, unknown>>(
+          `SELECT * FROM ai_integrations WHERE owner_id = ? ORDER BY id DESC`,
+          [ownerId]
+        ),
+        dataAdapter.queryAll<Record<string, unknown>>(
+          `SELECT id, integration_name as "integrationName", actor_name as "actorName", channel,
+                  company_id as "companyId", tool_name as "toolName", module, operation,
+                  result_summary as "resultSummary", status, error_message as "errorMessage",
+                  duration_ms as "durationMs", created_at as "createdAt"
+           FROM ai_audit_logs WHERE owner_id = ? ORDER BY id DESC LIMIT 15`,
+          [ownerId]
+        ),
+        dataAdapter.queryAll<Record<string, unknown>>(
+          `SELECT id, integration_name as "integrationName", channel, module, operation,
+                  tool_name as "toolName", error_message as "errorMessage", created_at as "createdAt"
+           FROM ai_audit_logs WHERE owner_id = ? AND status IN ('error', 'denied') ORDER BY id DESC LIMIT 10`,
+          [ownerId]
+        ),
+        dataAdapter.queryOne<{ cnt: number }>(
+          `SELECT COUNT(*) as cnt FROM ai_audit_logs WHERE owner_id = ?`,
+          [ownerId]
+        ),
+        dataAdapter.queryOne<{ cnt: number }>(
+          `SELECT COUNT(*) as cnt FROM ai_approval_requests WHERE owner_id = ? AND status = 'pending'`,
+          [ownerId]
+        ),
+        dataAdapter.queryOne<{ cnt: number }>(
+          `SELECT COUNT(*) as cnt FROM ai_webhooks WHERE owner_id = ? AND is_active = 1`,
+          [ownerId]
+        ),
+      ]);
 
     const integrations = intRows.map(mapIntegrationRow);
     const activeCount = integrations.filter((i) => i.status === 'active').length;
@@ -688,6 +728,8 @@ adminInt.get(
       activeIntegrationsCount: activeCount,
       totalIntegrationsCount: integrations.length,
       totalOperationsCount: Number(totalOpsRow?.cnt || 0),
+      pendingApprovalsCount: Number(pendingApprovalsRow?.cnt || 0),
+      activeWebhooksCount: Number(activeWebhooksRow?.cnt || 0),
       recentErrorsCount: errorLogs.length,
       modules: AI_MODULES.map((m) => ({ key: m, label: AI_MODULE_LABELS[m] })),
       recentConnections: integrations
@@ -974,6 +1016,188 @@ adminInt.get(
     );
 
     res.json({ logs });
+  })
+);
+
+// ---- HUMAN-IN-THE-LOOP (HITL) APPROVALS ----
+
+adminInt.get(
+  '/approvals',
+  asyncHandler(async (req: AuthRequest, res) => {
+    assertCanManageIntegrations(req);
+    const items = await listApprovalRequests(req.user!.id, {
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      companyId: req.query.companyId ? Number(req.query.companyId) : undefined,
+    });
+    res.json({ approvals: items });
+  })
+);
+
+adminInt.post(
+  '/approvals/:id/approve',
+  asyncHandler(async (req: AuthRequest, res) => {
+    assertCanManageIntegrations(req);
+    const id = parsePositiveInt(req.params.id, 'id');
+    try {
+      const result = await approveAndExecuteProposal(
+        req.user!,
+        id,
+        typeof req.body?.decisionNotes === 'string' ? req.body.decisionNotes : ''
+      );
+      res.json(result);
+    } catch (err) {
+      sendAiError(res, err);
+    }
+  })
+);
+
+adminInt.post(
+  '/approvals/:id/reject',
+  asyncHandler(async (req: AuthRequest, res) => {
+    assertCanManageIntegrations(req);
+    const id = parsePositiveInt(req.params.id, 'id');
+    try {
+      const result = await rejectProposal(
+        req.user!,
+        id,
+        typeof req.body?.decisionNotes === 'string' ? req.body.decisionNotes : ''
+      );
+      res.json(result);
+    } catch (err) {
+      sendAiError(res, err);
+    }
+  })
+);
+
+// ---- EVENT WEBHOOKS ----
+
+adminInt.get(
+  '/webhooks',
+  asyncHandler(async (req: AuthRequest, res) => {
+    assertCanManageIntegrations(req);
+    const rows = await dataAdapter.queryAll<Record<string, unknown>>(
+      `SELECT w.id, w.name, w.url, w.events_json as "eventsJson", w.company_id as "companyId",
+              c.trade_name as "companyName", w.is_active as "isActive",
+              w.last_triggered_at as "lastTriggeredAt", w.last_status_code as "lastStatusCode",
+              w.created_at as "createdAt"
+       FROM ai_webhooks w
+       LEFT JOIN companies c ON c.id = w.company_id
+       WHERE w.owner_id = ?
+       ORDER BY w.id DESC`,
+      [req.user!.id]
+    );
+    const deliveries = await dataAdapter.queryAll<Record<string, unknown>>(
+      `SELECT d.id, d.webhook_id as "webhookId", w.name as "webhookName",
+              d.event_name as "eventName", d.company_id as "companyId",
+              d.response_status as "responseStatus", d.success,
+              d.error_message as "errorMessage", d.duration_ms as "durationMs",
+              d.created_at as "createdAt"
+       FROM ai_webhook_deliveries d
+       LEFT JOIN ai_webhooks w ON w.id = d.webhook_id
+       WHERE d.owner_id = ?
+       ORDER BY d.id DESC
+       LIMIT 40`,
+      [req.user!.id]
+    );
+
+    res.json({
+      availableEvents: WEBHOOK_EVENTS,
+      webhooks: rows.map((r) => ({
+        id: Number(r.id),
+        name: String(r.name || ''),
+        url: String(r.url || ''),
+        events: JSON.parse(String(r.eventsJson || '[]')) as string[],
+        companyId: r.companyId ? Number(r.companyId) : null,
+        companyName: r.companyName ? String(r.companyName) : null,
+        isActive: Number(r.isActive) === 1,
+        lastTriggeredAt: r.lastTriggeredAt ? String(r.lastTriggeredAt) : null,
+        lastStatusCode: r.lastStatusCode !== null ? Number(r.lastStatusCode) : null,
+        createdAt: String(r.createdAt || ''),
+      })),
+      deliveries: deliveries.map((d) => ({
+        ...d,
+        id: Number(d.id),
+        webhookId: Number(d.webhookId),
+        success: Number(d.success) === 1,
+      })),
+    });
+  })
+);
+
+adminInt.post(
+  '/webhooks',
+  asyncHandler(async (req: AuthRequest, res) => {
+    assertCanManageIntegrations(req);
+    const name = String(req.body?.name || '').trim();
+    const url = String(req.body?.url || '').trim();
+    const events = Array.isArray(req.body?.events) ? req.body.events.map(String) : [];
+    const companyId = req.body?.companyId ? Number(req.body.companyId) : null;
+
+    if (!name || !isValidWebhookUrl(url)) {
+      res.status(400).json({ error: 'Informe um nome e uma URL HTTP/HTTPS válida para o webhook.' });
+      return;
+    }
+    if (events.length === 0) {
+      res.status(400).json({ error: 'Selecione pelo menos um evento para assinar.' });
+      return;
+    }
+
+    const secretKey = generateWebhookSecret();
+    const ins = await dataAdapter.execute(
+      `INSERT INTO ai_webhooks (owner_id, name, url, secret_key, events_json, company_id, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, 1)`,
+      [req.user!.id, name, url, secretKey, JSON.stringify(events), companyId]
+    );
+
+    res.status(201).json({
+      id: Number(ins.lastInsertRowid),
+      name,
+      url,
+      events,
+      companyId,
+      secretKey,
+      warning: 'Guarde o segredo HMAC (X-BPH-Signature) para validar a autenticidade das entregas.',
+    });
+  })
+);
+
+adminInt.patch(
+  '/webhooks/:id',
+  asyncHandler(async (req: AuthRequest, res) => {
+    assertCanManageIntegrations(req);
+    const id = parsePositiveInt(req.params.id, 'id');
+    const isActive = req.body?.isActive ? 1 : 0;
+    await dataAdapter.execute(
+      `UPDATE ai_webhooks SET is_active = ? WHERE id = ? AND owner_id = ?`,
+      [isActive, id, req.user!.id]
+    );
+    res.json({ id, isActive: isActive === 1 });
+  })
+);
+
+adminInt.post(
+  '/webhooks/:id/test',
+  asyncHandler(async (req: AuthRequest, res) => {
+    assertCanManageIntegrations(req);
+    const id = parsePositiveInt(req.params.id, 'id');
+    try {
+      res.json(await sendTestWebhook(req.user!.id, id));
+    } catch (err) {
+      sendAiError(res, err);
+    }
+  })
+);
+
+adminInt.delete(
+  '/webhooks/:id',
+  asyncHandler(async (req: AuthRequest, res) => {
+    assertCanManageIntegrations(req);
+    const id = parsePositiveInt(req.params.id, 'id');
+    await dataAdapter.execute(
+      `DELETE FROM ai_webhooks WHERE id = ? AND owner_id = ?`,
+      [id, req.user!.id]
+    );
+    res.json({ deleted: true, id });
   })
 );
 

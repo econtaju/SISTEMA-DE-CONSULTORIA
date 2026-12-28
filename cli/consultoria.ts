@@ -544,7 +544,9 @@ export async function runCli(argv: string[]): Promise<number> {
 
 const isDirectExecution =
   process.argv[1] &&
-  (process.argv[1].endsWith('consultoria.ts') || process.argv[1].endsWith('consultoria'));
+  (process.argv[1].endsWith('consultoria.ts') ||
+    process.argv[1].endsWith('consultoria.mjs') ||
+    process.argv[1].endsWith('consultoria'));
 
 if (isDirectExecution) {
   runCli(process.argv.slice(2)).then((code) => {
