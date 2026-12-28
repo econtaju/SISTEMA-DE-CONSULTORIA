@@ -17,19 +17,19 @@ import type {
   WaterfallStep,
   GoalSeekConfig,
   GoalSeekResult,
-} from '../types';
+} from '../types.ts';
 import {
   aggregateIndicatorValues,
   evaluateTargetSentiment,
   evaluateVariationSentiment,
-} from './analyticsEngine';
+} from './analyticsEngine.ts';
 import {
   evaluateFormula,
   extractFormulaDependencies,
   sortIndicatorsTopologically,
   validateFormula,
-} from './formulaEngine';
-import { MONTHS_PT_SHORT } from './brNumber';
+} from './formulaEngine.ts';
+import { MONTHS_PT_SHORT } from './brNumber.ts';
 
 export interface BaseScenarioComputation {
   valuesByCode: Record<string, number | null>;
