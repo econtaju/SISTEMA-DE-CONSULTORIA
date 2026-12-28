@@ -53,13 +53,79 @@ export function getSubtreeIds(nodes: MindMapNode[], rootId: string): Set<string>
 }
 
 /**
- * Returns the set of node IDs visible on canvas (hiding descendants of collapsed nodes).
+ * Returns the set of downstream node IDs connected via non-cross-link outgoing
+ * sequence edges (and/or parentId) starting from `rootId`, excluding `rootId` itself.
+ * Safely handles cycles without hiding `rootId`.
  */
-export function getVisibleNodeIds(nodes: MindMapNode[]): Set<string> {
+export function getCollapsibleDescendantIds(
+  nodes: MindMapNode[],
+  edges: MindMapEdge[] | undefined,
+  rootId: string
+): Set<string> {
   const byId = new Map(nodes.map((n) => [n.id, n]));
+  const childrenMap = buildChildrenMap(nodes);
+  const outgoingSeqMap = new Map<string, string[]>();
+
+  if (edges && edges.length > 0) {
+    for (const e of edges) {
+      if (e.isCrossLink) continue;
+      const src = byId.get(e.source);
+      const tgt = byId.get(e.target);
+      if (!src || !tgt || src.id === tgt.id) continue;
+      if (src.elementKind === 'sequence_step' && tgt.elementKind === 'sequence_step') {
+        const list = outgoingSeqMap.get(src.id) || [];
+        list.push(tgt.id);
+        outgoingSeqMap.set(src.id, list);
+      }
+    }
+  }
+
+  const descendants = new Set<string>();
+  const stack: string[] = [];
+
+  for (const k of childrenMap.get(rootId) || []) {
+    if (k.id !== rootId) stack.push(k.id);
+  }
+  for (const nextId of outgoingSeqMap.get(rootId) || []) {
+    if (nextId !== rootId) stack.push(nextId);
+  }
+
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (id === rootId || descendants.has(id)) continue;
+    descendants.add(id);
+    for (const k of childrenMap.get(id) || []) {
+      if (!descendants.has(k.id) && k.id !== rootId) stack.push(k.id);
+    }
+    for (const nextId of outgoingSeqMap.get(id) || []) {
+      if (!descendants.has(nextId) && nextId !== rootId) stack.push(nextId);
+    }
+  }
+
+  return descendants;
+}
+
+/**
+ * Returns the set of node IDs visible on canvas (hiding descendants of collapsed nodes,
+ * including downstream cards in collapsed sequences when `edges` is provided).
+ */
+export function getVisibleNodeIds(nodes: MindMapNode[], edges?: MindMapEdge[]): Set<string> {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const hiddenBySequence = new Set<string>();
+
+  if (edges && edges.length > 0) {
+    for (const n of nodes) {
+      if (n.collapsed && n.elementKind === 'sequence_step') {
+        const desc = getCollapsibleDescendantIds(nodes, edges, n.id);
+        desc.forEach((id) => hiddenBySequence.add(id));
+      }
+    }
+  }
+
   const visible = new Set<string>();
 
   for (const node of nodes) {
+    if (hiddenBySequence.has(node.id)) continue;
     let hidden = false;
     let cursor = node.parentId ?? null;
     const seen = new Set<string>([node.id]);

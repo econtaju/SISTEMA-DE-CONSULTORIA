@@ -50,11 +50,13 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
   const [titleDraft, setTitleDraft] = useState(node.label);
   const [activeRef, setActiveRef] = useState<string>('B2');
   const [isEditingCell, setIsEditingCell] = useState(false);
+  const [inlineEditRef, setInlineEditRef] = useState<string | null>(null);
   const [formulaDraft, setFormulaDraft] = useState<string>('');
   const [indicatorPickerOpen, setIndicatorPickerOpen] = useState(false);
   const [indicatorSearch, setIndicatorSearch] = useState('');
 
   const formulaInputRef = useRef<HTMLInputElement | null>(null);
+  const inlineInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setTitleDraft(node.label);
@@ -107,23 +109,33 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
     const rawToSave = (nextRawOverride !== undefined ? nextRawOverride : formulaDraft).trim();
     const prevRaw = (activeCellData?.raw ?? '').trim();
     setIsEditingCell(false);
+    setInlineEditRef(null);
     if (rawToSave !== prevRaw) {
       updateCell(activeRef, { raw: rawToSave });
     }
   };
 
-  const startCellEdit = (ref: string, initialRaw?: string) => {
+  const startCellEdit = (
+    ref: string,
+    initialRaw?: string,
+    target: 'inline' | 'bar' = 'inline'
+  ) => {
     setActiveRef(ref);
     const cellRaw = initialRaw !== undefined ? initialRaw : sheet.cells[ref]?.raw ?? '';
     setFormulaDraft(cellRaw);
     setIsEditingCell(true);
+    setInlineEditRef(target === 'inline' ? ref : null);
     requestAnimationFrame(() => {
-      formulaInputRef.current?.focus();
+      const el = target === 'inline' ? inlineInputRef.current : formulaInputRef.current;
+      if (el) {
+        el.focus();
+        el.select();
+      }
     });
   };
 
   const insertTokenIntoFormula = (token: string) => {
-    const input = formulaInputRef.current;
+    const input = inlineEditRef ? inlineInputRef.current : formulaInputRef.current;
     setIsEditingCell(true);
     setFormulaDraft((prev) => {
       const base = prev.trim().startsWith('=') ? prev : `=${prev}`;
@@ -138,7 +150,10 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
         });
         return updated;
       }
-      requestAnimationFrame(() => formulaInputRef.current?.focus());
+      requestAnimationFrame(() => {
+        const targetInput = inlineEditRef ? inlineInputRef.current : formulaInputRef.current;
+        targetInput?.focus();
+      });
       return base + token;
     });
   };
@@ -147,6 +162,7 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
     const built = buildQuickSheetFormula(sheet, evaluatedCells, activeRef, action);
     setFormulaDraft(built.raw);
     setIsEditingCell(false);
+    setInlineEditRef(null);
     updateCell(activeRef, {
       raw: built.raw,
       ...(built.format ? { format: built.format } : {}),
@@ -302,6 +318,7 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
               data-sheet-formula-input
               value={isEditingCell ? formulaDraft : activeCellData?.raw ?? ''}
               onFocus={() => {
+                setInlineEditRef(null);
                 setFormulaDraft(activeCellData?.raw ?? '');
                 setIsEditingCell(true);
               }}
@@ -323,11 +340,12 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
                   e.preventDefault();
                   setFormulaDraft(activeCellData?.raw ?? '');
                   setIsEditingCell(false);
+                  setInlineEditRef(null);
                   formulaInputRef.current?.blur();
                 }
               }}
               onBlur={() => {
-                if (isEditingCell) commitCellEdit();
+                if (isEditingCell && inlineEditRef === null) commitCellEdit();
               }}
               placeholder="Valor ou =B2+B3, =SOMA(B2:B4), =B2+10%"
               className="flex-1 min-w-0 bg-transparent text-xs font-mono text-slate-900 dark:text-white outline-none placeholder:text-slate-400"
@@ -405,6 +423,16 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
                   className="px-1.5 h-5 rounded bg-slate-100 dark:bg-white/5 hover:bg-[#C99D2E]/20 hover:text-[#C99D2E] text-[10px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
                 >
                   Σ Soma
+                </button>
+                <button
+                  type="button"
+                  data-sheet-quick="avg"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleQuickAction('avg')}
+                  title="Calcular média das células acima ou à esquerda automaticamente"
+                  className="px-1.5 h-5 rounded bg-slate-100 dark:bg-white/5 hover:bg-[#C99D2E]/20 hover:text-[#C99D2E] text-[10px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  x̄ Média
                 </button>
                 <button
                   type="button"
@@ -614,6 +642,7 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
                     const cell = sheet.cells[ref];
                     const ev = evaluatedCells[ref];
                     const isActive = activeRef === ref;
+                    const isInlineEditing = isEditingCell && inlineEditRef === ref;
                     const refColor = refHighlightMap.get(ref);
                     const isNumeric = ev && (ev.numericValue !== null || Boolean(ev.error));
                     const isHeaderRow = rowNum === 1 && cell?.bold;
@@ -623,6 +652,10 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
                         key={ref}
                         data-cell-ref={ref}
                         onMouseDown={(e) => {
+                          if (isInlineEditing) {
+                            e.stopPropagation();
+                            return;
+                          }
                           // Point-and-click cell reference insertion when typing a formula!
                           if (isFormulaPickMode && ref !== activeRef) {
                             e.preventDefault();
@@ -638,16 +671,20 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
                         }}
                         onDoubleClick={(e) => {
                           e.stopPropagation();
-                          startCellEdit(ref);
+                          if (!isInlineEditing) {
+                            startCellEdit(ref, undefined, 'inline');
+                          }
                         }}
                         title={
                           ev?.error
                             ? `Erro na fórmula (${ev.error}): verifique a referência ou divisão por zero`
                             : ev?.isFormula
-                            ? `Fórmula: ${ev.raw}`
-                            : undefined
+                            ? `Fórmula: ${ev.raw} (duplo clique para editar na célula)`
+                            : 'Duplo clique para editar diretamente na célula'
                         }
-                        className={`h-[34px] px-2 border-b border-r border-slate-200/90 dark:border-white/10 last:border-r-0 relative transition-colors select-none cursor-cell ${
+                        className={`h-[34px] ${
+                          isInlineEditing ? 'p-0' : 'px-2'
+                        } border-b border-r border-slate-200/90 dark:border-white/10 last:border-r-0 relative transition-colors select-none cursor-cell ${
                           isHeaderRow
                             ? 'bg-slate-100/70 dark:bg-white/[0.04] text-slate-800 dark:text-slate-100 font-semibold'
                             : 'hover:bg-slate-50/80 dark:hover:bg-white/[0.03]'
@@ -661,25 +698,68 @@ export const SheetNodeView: React.FC<SheetNodeViewProps> = ({
                           backgroundColor: refColor && !isActive ? `${refColor}14` : undefined,
                         }}
                       >
-                        <div
-                          className={`truncate leading-tight ${
-                            isNumeric ? 'text-right font-mono tabular-nums' : 'text-left'
-                          } ${cell?.bold ? 'font-bold' : 'font-normal'} ${
-                            ev?.error
-                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                              : ev?.isFormula
-                              ? 'text-slate-900 dark:text-[#F0D078]'
-                              : 'text-slate-800 dark:text-slate-100'
-                          }`}
-                        >
-                          {ev?.displayValue ?? cell?.raw ?? ''}
-                        </div>
-                        {/* Quiet corner mark for formula cells */}
-                        {ev?.isFormula && !ev.error && (
-                          <span
-                            className="absolute top-0.5 left-0.5 w-1 h-1 rounded-full opacity-60 pointer-events-none"
-                            style={{ backgroundColor: accent }}
+                        {isInlineEditing ? (
+                          <input
+                            ref={inlineInputRef}
+                            type="text"
+                            autoFocus
+                            data-sheet-inline-input={ref}
+                            value={formulaDraft}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onChange={(e) => {
+                              setIsEditingCell(true);
+                              setFormulaDraft(e.target.value);
+                            }}
+                            onKeyDown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitCellEdit();
+                                moveSelection(1, 0);
+                              } else if (e.key === 'Tab') {
+                                e.preventDefault();
+                                commitCellEdit();
+                                moveSelection(0, e.shiftKey ? -1 : 1);
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setFormulaDraft(activeCellData?.raw ?? '');
+                                setIsEditingCell(false);
+                                setInlineEditRef(null);
+                              }
+                            }}
+                            onBlur={() => {
+                              if (isEditingCell && inlineEditRef === ref) {
+                                commitCellEdit();
+                              }
+                            }}
+                            className={`w-full h-full px-2 bg-white dark:bg-[#08090D] text-xs font-mono text-slate-900 dark:text-white outline-none ${
+                              isNumeric && !formulaDraft.trim().startsWith('=') ? 'text-right' : 'text-left'
+                            }`}
                           />
+                        ) : (
+                          <>
+                            <div
+                              className={`truncate leading-tight ${
+                                isNumeric ? 'text-right font-mono tabular-nums' : 'text-left'
+                              } ${cell?.bold ? 'font-bold' : 'font-normal'} ${
+                                ev?.error
+                                  ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                  : ev?.isFormula
+                                  ? 'text-slate-900 dark:text-[#F0D078]'
+                                  : 'text-slate-800 dark:text-slate-100'
+                              }`}
+                            >
+                              {ev?.displayValue ?? cell?.raw ?? ''}
+                            </div>
+                            {/* Quiet corner mark for formula cells */}
+                            {ev?.isFormula && !ev.error && (
+                              <span
+                                className="absolute top-0.5 left-0.5 w-1 h-1 rounded-full opacity-60 pointer-events-none"
+                                style={{ backgroundColor: accent }}
+                              />
+                            )}
+                          </>
                         )}
                       </td>
                     );

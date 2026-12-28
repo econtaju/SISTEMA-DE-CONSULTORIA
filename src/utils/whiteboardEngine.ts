@@ -160,6 +160,7 @@ export interface CreateWhiteboardNodeOptions {
   sheetTemplate?: 'blank' | 'dre' | 'meta' | 'pricing';
   sheetData?: SheetNodeData;
   calcCode?: string;
+  calcMode?: 'card' | 'scientific';
   calcValue?: number | null;
   calcOperation?: CalcCardOperation;
   calcFormula?: string;
@@ -402,18 +403,34 @@ export function createWhiteboardNode(
 
   if (kind === 'calc_card') {
     const code = (opts.calcCode || 'V1').toUpperCase();
+    const isScientific = opts.calcMode === 'scientific' || opts.calcData?.mode === 'scientific';
     const calcData: CalcCardData = opts.calcData || {
       code,
-      value: opts.calcValue !== undefined ? opts.calcValue : 10000,
+      mode: isScientific ? 'scientific' : 'card',
+      value: opts.calcValue !== undefined ? opts.calcValue : isScientific ? 0 : 10000,
       operation: opts.calcOperation || 'manual',
       formula: opts.calcFormula || '',
-      format: opts.calcFormat || 'currency',
-      decimals: opts.calcFormat === 'percent' ? 1 : opts.calcFormat === 'number' ? 0 : 2,
+      expression: isScientific ? '' : undefined,
+      angleMode: isScientific ? 'deg' : undefined,
+      history: isScientific ? [] : undefined,
+      format: opts.calcFormat || (isScientific ? 'number' : 'currency'),
+      decimals:
+        opts.calcFormat === 'percent'
+          ? 1
+          : opts.calcFormat === 'number' || isScientific
+          ? 2
+          : 2,
       stepPct: 10,
     };
     return {
       id,
-      label: opts.label || (calcData.operation === 'manual' ? `Valor ${code}` : `Resultado ${code}`),
+      label:
+        opts.label ||
+        (isScientific
+          ? `Calculadora Científica (${code})`
+          : calcData.operation === 'manual'
+          ? `Valor ${code}`
+          : `Resultado ${code}`),
       description: opts.description || '',
       category: 'custom',
       elementKind: 'calc_card',
@@ -426,7 +443,7 @@ export function createWhiteboardNode(
       fontSize: opts.fontSize || 14,
       fontWeight: 'semibold',
       textAlign: 'left',
-      width: opts.width || 240,
+      width: opts.width || (isScientific ? 340 : 240),
       showDescription: false,
       icon: 'none',
       manualPosition: true,
@@ -459,6 +476,436 @@ export function createWhiteboardNode(
     y: pos.y,
     parentId: null,
   };
+}
+
+export type SequenceTemplateId =
+  | 'linear_3'
+  | 'linear_5'
+  | 'steps_substeps'
+  | 'decision_flow'
+  | 'pdca_cycle'
+  | 'funnel_journey';
+
+export interface SequenceTemplateOption {
+  id: SequenceTemplateId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  badge: string;
+}
+
+export const SEQUENCE_TEMPLATES: SequenceTemplateOption[] = [
+  {
+    id: 'linear_3',
+    label: 'Sequência Linear (3 Etapas)',
+    shortLabel: 'Linear 3',
+    description: 'Diagnóstico → Plano & Prioridades → Execução & Revisão',
+    badge: '3 etapas',
+  },
+  {
+    id: 'linear_5',
+    label: 'Projeto Completo (5 Etapas)',
+    shortLabel: 'Linear 5',
+    description: 'Descoberta → Diagnóstico → Estratégia → Execução → Monitoramento',
+    badge: '5 etapas',
+  },
+  {
+    id: 'steps_substeps',
+    label: 'Etapas com Subetapas',
+    shortLabel: 'Com Subetapas',
+    description: '3 etapas principais em linha com seta para frente + 2 subetapas em cada',
+    badge: '3 + 6 sub',
+  },
+  {
+    id: 'decision_flow',
+    label: 'Fluxo de Decisão (Sim / Não)',
+    shortLabel: 'Decisão',
+    description: 'Entrada → Análise → Decisão bifurcada em caminho Sim e Não',
+    badge: 'Bifurcação',
+  },
+  {
+    id: 'pdca_cycle',
+    label: 'Ciclo PDCA (Contínuo)',
+    shortLabel: 'PDCA',
+    description: 'Plan → Do → Check → Act em ciclo fechado de melhoria contínua',
+    badge: 'Ciclo 2×2',
+  },
+  {
+    id: 'funnel_journey',
+    label: 'Jornada / Funil (4 Etapas)',
+    shortLabel: 'Funil',
+    description: 'Atração → Qualificação → Proposta → Onboarding & Entrega',
+    badge: '4 etapas',
+  },
+];
+
+/**
+ * Generates a ready-to-use sequence based on the chosen consulting template.
+ */
+export function createSequenceTemplate(
+  templateId: SequenceTemplateId,
+  startPos: { x: number; y: number },
+  options: { snap?: boolean; accentColor?: string } = {}
+): { nodes: MindMapNode[]; edges: MindMapEdge[] } {
+  const snap = options.snap !== false;
+  const accent = options.accentColor || '#C99D2E';
+  const basePos = snapPositionToGrid(startPos, WHITEBOARD_GRID_SIZE, snap);
+  const stamp = Date.now();
+
+  if (templateId === 'linear_3') {
+    return createSequenceChain(basePos, 3, { snap, accentColor: accent });
+  }
+
+  if (templateId === 'linear_5') {
+    const steps = [
+      { label: '1. Descoberta', desc: 'Entender contexto, escopo e expectativas.', color: '#0EA5E9' },
+      { label: '2. Diagnóstico', desc: 'Levantar dados, gargalos e oportunidades.', color: '#C99D2E' },
+      { label: '3. Estratégia', desc: 'Definir metas, KPIs e prioridades.', color: '#8B5CF6' },
+      { label: '4. Implementação', desc: 'Executar planos de ação com responsáveis.', color: '#10B981' },
+      { label: '5. Monitoramento', desc: 'Acompanhar indicadores e corrigir rota.', color: '#F59E0B' },
+    ];
+    const cardW = 220;
+    const stride = cardW + 60;
+    const nodes: MindMapNode[] = [];
+    const edges: MindMapEdge[] = [];
+    steps.forEach((st, i) => {
+      const node = createWhiteboardNode(
+        'sequence_step',
+        { x: basePos.x + i * stride, y: basePos.y },
+        {
+          id: `seq5-${stamp}-${i + 1}`,
+          label: st.label,
+          description: st.desc,
+          color: st.color,
+          width: cardW,
+          stepNumber: i + 1,
+          snap,
+        }
+      );
+      nodes.push(node);
+      if (i > 0) {
+        const prev = nodes[i - 1];
+        edges.push({
+          id: `e-seq5-${prev.id}-${node.id}`,
+          source: prev.id,
+          target: node.id,
+          color: st.color,
+          strokeWidth: 2,
+          edgeStyle: 'straight',
+          arrowEnd: true,
+          isCrossLink: false,
+        });
+      }
+    });
+    return { nodes, edges };
+  }
+
+  if (templateId === 'steps_substeps') {
+    const phases = [
+      {
+        label: '1. Diagnóstico',
+        desc: 'Mapear cenário atual e indicadores.',
+        color: '#C99D2E',
+        subs: [
+          { label: '1.1 Coleta de Dados', desc: 'DRE, vendas, processos e entrevistas.' },
+          { label: '1.2 Matriz de Gargalos', desc: 'Priorizar problemas por impacto.' },
+        ],
+      },
+      {
+        label: '2. Planejamento',
+        desc: 'Estruturar metas e plano de ação.',
+        color: '#6366F1',
+        subs: [
+          { label: '2.1 Definição de Metas', desc: 'Alvos mensais e responsáveis.' },
+          { label: '2.2 Cronograma', desc: 'Marcos semanais e entregáveis.' },
+        ],
+      },
+      {
+        label: '3. Execução & Controle',
+        desc: 'Rodar rituais e medir resultados.',
+        color: '#10B981',
+        subs: [
+          { label: '3.1 Rituais de Acompanhamento', desc: 'Reuniões de status e desbloqueios.' },
+          { label: '3.2 Revisão de Resultados', desc: 'Comparar realizado vs. meta.' },
+        ],
+      },
+    ];
+    const cardW = 240;
+    const strideX = cardW + 80;
+    const subGapY = 150;
+    const nodes: MindMapNode[] = [];
+    const edges: MindMapEdge[] = [];
+    const mainNodes: MindMapNode[] = [];
+
+    phases.forEach((phase, i) => {
+      const mainX = basePos.x + i * strideX;
+      const mainNode = createWhiteboardNode(
+        'sequence_step',
+        { x: mainX, y: basePos.y },
+        {
+          id: `seqsub-m-${stamp}-${i + 1}`,
+          label: phase.label,
+          description: phase.desc,
+          color: phase.color,
+          width: cardW,
+          stepNumber: i + 1,
+          snap,
+        }
+      );
+      mainNodes.push(mainNode);
+      nodes.push(mainNode);
+
+      if (i > 0) {
+        const prevMain = mainNodes[i - 1];
+        edges.push({
+          id: `e-seqsub-main-${prevMain.id}-${mainNode.id}`,
+          source: prevMain.id,
+          target: mainNode.id,
+          color: phase.color,
+          strokeWidth: 2.5,
+          edgeStyle: 'straight',
+          arrowEnd: true,
+          isCrossLink: false,
+        });
+      }
+
+      let prevSubId = mainNode.id;
+      phase.subs.forEach((sub, sIdx) => {
+        const subNode = createWhiteboardNode(
+          'sequence_step',
+          { x: mainX + 10, y: basePos.y + (sIdx + 1) * subGapY },
+          {
+            id: `seqsub-s-${stamp}-${i + 1}-${sIdx + 1}`,
+            label: sub.label,
+            description: sub.desc,
+            color: phase.color,
+            width: cardW - 20,
+            stepNumber: (i + 1) * 10 + (sIdx + 1),
+            snap,
+          }
+        );
+        subNode.parentId = mainNode.id;
+        nodes.push(subNode);
+        edges.push({
+          id: `e-seqsub-sub-${prevSubId}-${subNode.id}`,
+          source: prevSubId,
+          target: subNode.id,
+          color: phase.color,
+          strokeWidth: 1.5,
+          edgeStyle: 'step',
+          arrowEnd: true,
+          isCrossLink: false,
+        });
+        prevSubId = subNode.id;
+      });
+    });
+
+    return { nodes, edges };
+  }
+
+  if (templateId === 'decision_flow') {
+    const cardW = 220;
+    const n1 = createWhiteboardNode('sequence_step', { x: basePos.x, y: basePos.y }, {
+      id: `seqdec-${stamp}-1`,
+      label: '1. Entrada / Demanda',
+      description: 'Receber solicitação, oportunidade ou alerta.',
+      color: '#0EA5E9',
+      width: cardW,
+      stepNumber: 1,
+      snap,
+    });
+    const n2 = createWhiteboardNode('sequence_step', { x: basePos.x + 280, y: basePos.y }, {
+      id: `seqdec-${stamp}-2`,
+      label: '2. Análise & Critério',
+      description: 'Validar viabilidade, retorno e recursos.',
+      color: '#C99D2E',
+      width: cardW,
+      stepNumber: 2,
+      snap,
+    });
+    const n3 = createWhiteboardNode('sequence_step', { x: basePos.x + 560, y: basePos.y - 90 }, {
+      id: `seqdec-${stamp}-3a`,
+      label: '3A. Aprovado (Sim)',
+      description: 'Iniciar execução e alocar responsáveis.',
+      color: '#10B981',
+      width: cardW,
+      stepNumber: 3,
+      snap,
+    });
+    const n4 = createWhiteboardNode('sequence_step', { x: basePos.x + 560, y: basePos.y + 90 }, {
+      id: `seqdec-${stamp}-3b`,
+      label: '3B. Ajustar (Não)',
+      description: 'Revisar escopo, renegociar ou arquivar.',
+      color: '#F43F5E',
+      width: cardW,
+      stepNumber: 4,
+      snap,
+    });
+    const edges: MindMapEdge[] = [
+      {
+        id: `e-seqdec-${n1.id}-${n2.id}`,
+        source: n1.id,
+        target: n2.id,
+        color: '#C99D2E',
+        strokeWidth: 2,
+        edgeStyle: 'straight',
+        arrowEnd: true,
+        isCrossLink: false,
+      },
+      {
+        id: `e-seqdec-${n2.id}-${n3.id}`,
+        source: n2.id,
+        target: n3.id,
+        label: 'Sim',
+        color: '#10B981',
+        strokeWidth: 2,
+        edgeStyle: 'bezier',
+        arrowEnd: true,
+        isCrossLink: false,
+      },
+      {
+        id: `e-seqdec-${n2.id}-${n4.id}`,
+        source: n2.id,
+        target: n4.id,
+        label: 'Não',
+        color: '#F43F5E',
+        strokeWidth: 2,
+        edgeStyle: 'bezier',
+        arrowEnd: true,
+        isCrossLink: false,
+      },
+    ];
+    return { nodes: [n1, n2, n3, n4], edges };
+  }
+
+  if (templateId === 'pdca_cycle') {
+    const cardW = 230;
+    const gapX = 320;
+    const gapY = 180;
+    const p = createWhiteboardNode('sequence_step', { x: basePos.x, y: basePos.y }, {
+      id: `seqpdca-${stamp}-1`,
+      label: 'P · Planejar (Plan)',
+      description: 'Definir metas, hipóteses e plano de ação.',
+      color: '#3B82F6',
+      width: cardW,
+      stepNumber: 1,
+      snap,
+    });
+    const d = createWhiteboardNode('sequence_step', { x: basePos.x + gapX, y: basePos.y }, {
+      id: `seqpdca-${stamp}-2`,
+      label: 'D · Executar (Do)',
+      description: 'Implementar ações e treinar a equipe.',
+      color: '#10B981',
+      width: cardW,
+      stepNumber: 2,
+      snap,
+    });
+    const c = createWhiteboardNode('sequence_step', { x: basePos.x + gapX, y: basePos.y + gapY }, {
+      id: `seqpdca-${stamp}-3`,
+      label: 'C · Verificar (Check)',
+      description: 'Medir resultados e comparar com as metas.',
+      color: '#F59E0B',
+      width: cardW,
+      stepNumber: 3,
+      snap,
+    });
+    const a = createWhiteboardNode('sequence_step', { x: basePos.x, y: basePos.y + gapY }, {
+      id: `seqpdca-${stamp}-4`,
+      label: 'A · Agir (Act)',
+      description: 'Padronizar ganhos e corrigir desvios.',
+      color: '#8B5CF6',
+      width: cardW,
+      stepNumber: 4,
+      snap,
+    });
+    const edges: MindMapEdge[] = [
+      {
+        id: `e-pdca-${p.id}-${d.id}`,
+        source: p.id,
+        target: d.id,
+        color: '#3B82F6',
+        strokeWidth: 2,
+        edgeStyle: 'straight',
+        arrowEnd: true,
+        isCrossLink: false,
+      },
+      {
+        id: `e-pdca-${d.id}-${c.id}`,
+        source: d.id,
+        target: c.id,
+        color: '#10B981',
+        strokeWidth: 2,
+        edgeStyle: 'straight',
+        arrowEnd: true,
+        isCrossLink: false,
+      },
+      {
+        id: `e-pdca-${c.id}-${a.id}`,
+        source: c.id,
+        target: a.id,
+        color: '#F59E0B',
+        strokeWidth: 2,
+        edgeStyle: 'straight',
+        arrowEnd: true,
+        isCrossLink: false,
+      },
+      {
+        id: `e-pdca-cycle-back-${a.id}-${p.id}`,
+        source: a.id,
+        target: p.id,
+        label: 'Novo ciclo',
+        color: '#8B5CF6',
+        strokeWidth: 2,
+        edgeStyle: 'bezier',
+        dashed: true,
+        arrowEnd: true,
+        isCrossLink: true,
+      },
+    ];
+    return { nodes: [p, d, c, a], edges };
+  }
+
+  // funnel_journey
+  const funnelSteps = [
+    { label: '1. Atração & Leads', desc: 'Canais de aquisição e geração de demanda.', color: '#0EA5E9' },
+    { label: '2. Qualificação', desc: 'Diagnóstico comercial e fit do cliente.', color: '#C99D2E' },
+    { label: '3. Proposta & Fechamento', desc: 'Apresentação de valor, negociação e contrato.', color: '#8B5CF6' },
+    { label: '4. Onboarding & Entrega', desc: 'Ativação rápida, retenção e expansão.', color: '#10B981' },
+  ];
+  const cardW = 230;
+  const stride = cardW + 70;
+  const nodes: MindMapNode[] = [];
+  const edges: MindMapEdge[] = [];
+  funnelSteps.forEach((st, i) => {
+    const node = createWhiteboardNode(
+      'sequence_step',
+      { x: basePos.x + i * stride, y: basePos.y },
+      {
+        id: `seqfun-${stamp}-${i + 1}`,
+        label: st.label,
+        description: st.desc,
+        color: st.color,
+        width: cardW,
+        stepNumber: i + 1,
+        snap,
+      }
+    );
+    nodes.push(node);
+    if (i > 0) {
+      const prev = nodes[i - 1];
+      edges.push({
+        id: `e-seqfun-${prev.id}-${node.id}`,
+        source: prev.id,
+        target: node.id,
+        color: st.color,
+        strokeWidth: 2,
+        edgeStyle: 'straight',
+        arrowEnd: true,
+        isCrossLink: false,
+      });
+    }
+  });
+  return { nodes, edges };
 }
 
 /**

@@ -317,9 +317,13 @@ export type CalcCardOperation =
 
 export interface CalcCardData {
   code: string;
+  mode?: 'card' | 'scientific';
   value: number | null;
   operation: CalcCardOperation;
   formula?: string;
+  expression?: string;
+  angleMode?: 'deg' | 'rad';
+  history?: { expr: string; result: number; formatted: string }[];
   format: Exclude<CalcFormat, 'auto' | 'text'>;
   decimals?: number;
   stepPct?: number;

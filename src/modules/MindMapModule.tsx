@@ -65,6 +65,7 @@ import {
 } from 'lucide-react';
 import type {
   BscPerspectiveKey,
+  CalcFormat,
   CompanyIndicatorSnapshot,
   GeometricShapeType,
   ImagePinAnnotation,
@@ -102,6 +103,7 @@ import {
   computeSmartSiblingPosition,
   deleteNodesWithStrategy,
   exportMindMapToMarkdown,
+  getCollapsibleDescendantIds,
   getSubtreeIds,
   getVisibleNodeIds,
   promoteNodeHierarchy,
@@ -112,12 +114,13 @@ import {
 import {
   EDGE_STYLE_OPTIONS,
   GEOMETRIC_SHAPE_OPTIONS,
+  SEQUENCE_TEMPLATES,
   WHITEBOARD_GRID_SIZE,
   applyHybridMindMapLayout,
   buildToggleLockPatch,
   computeDrawnShapeRect,
   createNextSequenceStep,
-  createSequenceChain,
+  createSequenceTemplate,
   createWhiteboardNode,
   isFrameNode,
   isWhiteboardNode,
@@ -127,6 +130,7 @@ import {
   snapPositionToGrid,
   validateImageSource,
   type CanvasGridStyle,
+  type SequenceTemplateId,
   type WhiteboardToolMode,
 } from '../utils/whiteboardEngine';
 import {
@@ -206,7 +210,15 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
   const [laserColor, setLaserColor] = useState<string>('#FF2E43');
   const [laserFollowMouse, setLaserFollowMouse] = useState<boolean>(false);
   const [activeSheetTemplate, setActiveSheetTemplate] = useState<SheetTemplateId>('dre');
+  const [activeSequenceTemplate, setActiveSequenceTemplate] =
+    useState<SequenceTemplateId>('linear_3');
+  const [activeCalcMode, setActiveCalcMode] = useState<'scientific' | 'card'>('scientific');
   const [gridStyle, setGridStyle] = useState<CanvasGridStyle>('lines');
+  const [canvasBgPreset, setCanvasBgPreset] = useState<'executive' | 'neutral' | 'projection'>(() => {
+    if (typeof window === 'undefined') return 'executive';
+    const saved = window.localStorage.getItem('bph_mindmap_bg_preset');
+    return saved === 'neutral' || saved === 'projection' ? saved : 'executive';
+  });
   const [snapToGrid, setSnapToGrid] = useState<boolean>(true);
   const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() =>
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
@@ -298,6 +310,15 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
     arrowSourceId,
     snapToGrid,
   };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem('bph_mindmap_bg_preset', canvasBgPreset);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [canvasBgPreset]);
 
   useEffect(() => {
     if (typeof MutationObserver === 'undefined') return;
@@ -465,6 +486,123 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
       if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
     };
   }, []);
+
+  // Fluid, inertia-smoothed mouse-wheel & trackpad-pinch zoom anchored at the pointer
+  useEffect(() => {
+    const wrapper = canvasWrapperRef.current;
+    if (!wrapper) return;
+
+    const MIN_ZOOM = 0.2;
+    const MAX_ZOOM = 2.5;
+
+    let rafId: number | null = null;
+    let targetZoom: number | null = null;
+    let anchorX = 0;
+    let anchorY = 0;
+    let lastFrameTs = 0;
+
+    const stopZoomAnimation = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      targetZoom = null;
+      lastFrameTs = 0;
+    };
+
+    const isInsideScrollableElement = (target: EventTarget | null, deltaY: number): boolean => {
+      let el = target instanceof HTMLElement ? target : null;
+      while (el && el !== wrapper) {
+        const tag = el.tagName;
+        if (tag === 'TEXTAREA' || tag === 'SELECT') {
+          if (el.scrollHeight > el.clientHeight + 1) return true;
+        }
+        const style = window.getComputedStyle(el);
+        const overflowY = style.overflowY;
+        if (
+          (overflowY === 'auto' || overflowY === 'scroll') &&
+          el.scrollHeight > el.clientHeight + 2
+        ) {
+          const canScrollDown = deltaY > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+          const canScrollUp = deltaY < 0 && el.scrollTop > 1;
+          if (canScrollDown || canScrollUp) return true;
+        }
+        el = el.parentElement;
+      }
+      return false;
+    };
+
+    const tick = (now: number) => {
+      if (targetZoom === null) {
+        rafId = null;
+        return;
+      }
+      const cur = rfRef.current.getViewport();
+      const dt = lastFrameTs > 0 ? Math.min(0.05, Math.max(0.001, (now - lastFrameTs) / 1000)) : 0.016;
+      lastFrameTs = now;
+
+      // Frame-rate independent exponential smoothing for silky wheel zoom
+      const alpha = 1 - Math.exp(-18 * dt);
+      const diff = targetZoom - cur.zoom;
+      const done = Math.abs(diff) < 0.0007;
+      const nextZoom = done ? targetZoom : cur.zoom + diff * alpha;
+      const ratio = cur.zoom > 0 ? nextZoom / cur.zoom : 1;
+      const nextX = anchorX - (anchorX - cur.x) * ratio;
+      const nextY = anchorY - (anchorY - cur.y) * ratio;
+
+      rfRef.current.setViewport({ x: nextX, y: nextY, zoom: nextZoom }, { duration: 0 });
+
+      if (done) {
+        const settled = { x: nextX, y: nextY, zoom: nextZoom };
+        stopZoomAnimation();
+        setViewport(settled);
+        scheduleAutoSave(stateRef.current.nodes, stateRef.current.edges, undefined, undefined, settled);
+        return;
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const handleWheel = (e: WheelEvent) => {
+      if (isInsideScrollableElement(e.target, e.deltaY)) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const rect = wrapper.getBoundingClientRect();
+      anchorX = e.clientX - rect.left;
+      anchorY = e.clientY - rect.top;
+
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 28;
+      else if (e.deltaMode === 2) dy *= 320;
+      if (dy === 0) return;
+
+      const curZoom = rfRef.current.getViewport().zoom;
+      const baseZoom = targetZoom ?? curZoom;
+      const clampedDy = Math.max(-180, Math.min(180, dy));
+      const sensitivity = e.ctrlKey ? 0.0085 : 0.0022;
+      const factor = Math.exp(-clampedDy * sensitivity);
+
+      targetZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, baseZoom * factor));
+
+      if (rafId === null) {
+        lastFrameTs = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const handlePointerDown = () => {
+      if (rafId !== null) stopZoomAnimation();
+    };
+
+    wrapper.addEventListener('wheel', handleWheel, { passive: false });
+    wrapper.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    return () => {
+      stopZoomAnimation();
+      wrapper.removeEventListener('wheel', handleWheel);
+      wrapper.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [scheduleAutoSave, loading, activeMapId]);
 
   // Switch active map tab cleanly (flushing pending edits first)
   const handleSelectMap = useCallback(
@@ -820,32 +958,12 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
     [commitChange, getViewportCenterPos]
   );
 
-  // Drop a 3-step aligned sequence with arrows, or chain next step if a node is selected
+  // Drop a sequence from the chosen template, or chain next step if requested
   const handleCreateSequence = useCallback(
-    (rawPos?: { x: number; y: number }) => {
-      const selectedId = stateRef.current.selectedNodeIds[0];
-      if (!rawPos && selectedId) {
-        const src = stateRef.current.nodes.find((n) => n.id === selectedId);
-        if (src && isWhiteboardNode(src)) {
-          const { node: nextStep, edge: nextEdge } = createNextSequenceStep(
-            src,
-            stateRef.current.nodes,
-            { snap: stateRef.current.snapToGrid }
-          );
-          commitChange(
-            [...stateRef.current.nodes, nextStep],
-            [...stateRef.current.edges, nextEdge],
-            { skipAutoLayout: true }
-          );
-          setSelectedNodeIds([nextStep.id]);
-          setSelectedEdgeId(null);
-          setActiveTool('select');
-          setEditingNodeId(nextStep.id);
-          return;
-        }
-      }
+    (templateId?: SequenceTemplateId, rawPos?: { x: number; y: number }) => {
+      const tpl = templateId ?? activeSequenceTemplate;
       const startPos = rawPos ?? getViewportCenterPos(-360, -50);
-      const chain = createSequenceChain(startPos, 3, {
+      const chain = createSequenceTemplate(tpl, startPos, {
         snap: stateRef.current.snapToGrid,
       });
       commitChange(
@@ -856,9 +974,12 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
       setSelectedNodeIds([chain.nodes[0].id]);
       setSelectedEdgeId(null);
       setActiveTool('select');
-      toastRef.current.success('Sequência de 3 etapas criada. Use o botão → no card para encadear mais passos.');
+      const tplMeta = SEQUENCE_TEMPLATES.find((t) => t.id === tpl);
+      toastRef.current.success(
+        `${tplMeta?.label || 'Sequência'} inserida. Use − para minimizar ou → para encadear novas etapas.`
+      );
     },
-    [commitChange, getViewportCenterPos]
+    [activeSequenceTemplate, commitChange, getViewportCenterPos]
   );
 
   // Chain a next connected step directly from any card's quick "→" action
@@ -871,8 +992,11 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
         stateRef.current.nodes,
         { snap: stateRef.current.snapToGrid }
       );
+      const updatedNodes = stateRef.current.nodes.map((n) =>
+        n.id === sourceId && n.collapsed ? { ...n, collapsed: false } : n
+      );
       commitChange(
-        [...stateRef.current.nodes, nextStep],
+        [...updatedNodes, nextStep],
         [...stateRef.current.edges, nextEdge],
         { skipAutoLayout: true }
       );
@@ -1118,16 +1242,18 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
     [activeSheetTemplate, commitChange, getViewportCenterPos]
   );
 
-  // Place a Connectable Calc Card onto the whiteboard
+  // Place a Connectable Calc Card or Scientific Calculator onto the whiteboard
   const handlePlaceCalcCard = useCallback(
-    (rawPos?: { x: number; y: number }) => {
+    (rawPos?: { x: number; y: number }, modeOverride?: 'scientific' | 'card') => {
+      const mode = modeOverride ?? activeCalcMode;
       const pos = rawPos
         ? snapPositionToGrid(rawPos, WHITEBOARD_GRID_SIZE, stateRef.current.snapToGrid)
-        : getViewportCenterPos(-125, -75);
+        : getViewportCenterPos(mode === 'scientific' ? -170 : -125, mode === 'scientific' ? -210 : -75);
       const code = nextCalcCardCode(stateRef.current.nodes);
       const newNode = createWhiteboardNode('calc_card', pos, {
         calcCode: code,
-        label: `Valor ${code}`,
+        calcMode: mode,
+        label: mode === 'scientific' ? `Calculadora Científica (${code})` : `Valor ${code}`,
         snap: stateRef.current.snapToGrid,
       });
       commitChange([...stateRef.current.nodes, newNode], stateRef.current.edges, {
@@ -1138,7 +1264,54 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
       setActiveTool('select');
       setArrowSourceId(null);
     },
-    [commitChange, getViewportCenterPos]
+    [activeCalcMode, commitChange, getViewportCenterPos]
+  );
+
+  // Convert a scientific calculator's computed result into a standalone connectable Calc Card
+  const handleSpawnCalcValueCard = useCallback(
+    (
+      sourceId: string,
+      value: number,
+      label: string,
+      format: Exclude<CalcFormat, 'auto' | 'text'>
+    ) => {
+      const src = stateRef.current.nodes.find((n) => n.id === sourceId);
+      if (!src) return;
+      const code = nextCalcCardCode(stateRef.current.nodes);
+      let targetX = src.x + (src.width || 340) + 60;
+      let targetY = src.y;
+      let safety = 0;
+      while (
+        safety < 10 &&
+        stateRef.current.nodes.some(
+          (n) => Math.abs(n.x - targetX) < 40 && Math.abs(n.y - targetY) < 40
+        )
+      ) {
+        targetY += 150;
+        safety += 1;
+      }
+      const pos = snapPositionToGrid(
+        { x: targetX, y: targetY },
+        WHITEBOARD_GRID_SIZE,
+        stateRef.current.snapToGrid
+      );
+      const newNode = createWhiteboardNode('calc_card', pos, {
+        calcCode: code,
+        calcMode: 'card',
+        calcOperation: 'manual',
+        calcValue: value,
+        calcFormat: format,
+        label: label || `Valor ${code}`,
+        snap: stateRef.current.snapToGrid,
+      });
+      commitChange([...stateRef.current.nodes, newNode], stateRef.current.edges, {
+        skipAutoLayout: true,
+      });
+      setSelectedNodeIds([newNode.id]);
+      setSelectedEdgeId(null);
+      toastRef.current.success(`Card "${newNode.label}" (${code}) criado e pronto para conectar.`);
+    },
+    [commitChange]
   );
 
   // Spawn a connected Result Calc Card to the right of a source Calc Card
@@ -1720,7 +1893,8 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
           return;
         }
         if (e.key === '6') {
-          handleCreateSequence();
+          setActiveTool((curr) => (curr === 'sequence' ? 'select' : 'sequence'));
+          setArrowSourceId(null);
           return;
         }
         if (e.key === '7') {
@@ -1894,7 +2068,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
   ]);
 
   // Convert internal MindMapNode[] -> React Flow nodes & edges
-  const visibleNodeIds = useMemo(() => getVisibleNodeIds(nodes), [nodes]);
+  const visibleNodeIds = useMemo(() => getVisibleNodeIds(nodes, edges), [nodes, edges]);
   const childrenMap = useMemo(() => buildChildrenMap(nodes), [nodes]);
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
@@ -1983,7 +2157,19 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
       .filter((n) => visibleNodeIds.has(n.id))
       .map((n) => {
         const directKids = childrenMap.get(n.id) || [];
-        const hiddenCount = n.collapsed ? Math.max(0, getSubtreeIds(nodes, n.id).size - 1) : 0;
+        const collapsibleDescendants =
+          n.elementKind === 'sequence_step'
+            ? getCollapsibleDescendantIds(nodes, edges, n.id)
+            : null;
+        const effectiveChildCount =
+          n.elementKind === 'sequence_step'
+            ? collapsibleDescendants?.size || 0
+            : directKids.length;
+        const hiddenCount = n.collapsed
+          ? n.elementKind === 'sequence_step'
+            ? collapsibleDescendants?.size || 0
+            : Math.max(0, getSubtreeIds(nodes, n.id).size - 1)
+          : 0;
         const parent = n.parentId ? byId.get(n.parentId) : null;
         let growthDirection: 'right' | 'left' | 'down' = 'right';
         if (layoutType === 'vertical' || layoutType === 'org') {
@@ -2021,7 +2207,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
             isSearchMatch: searchMatches.has(n.id),
             isArrowSource: arrowSourceId === n.id,
             hiddenChildCount: hiddenCount,
-            childCount: directKids.length,
+            childCount: effectiveChildCount,
             growthDirection,
             sheetEval: n.elementKind === 'sheet' ? calcBoard.sheets[n.id] : undefined,
             calcEval: n.elementKind === 'calc_card' ? calcBoard.calcCards[n.id] : undefined,
@@ -2042,6 +2228,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
             onResizeNode: handleResizeNode,
             onUpdateNode: handleUpdateNode,
             onCreateConnectedCalcCard: handleCreateConnectedCalcCard,
+            onSpawnCalcValueCard: handleSpawnCalcValueCard,
             onCreateImageReferenceCard: handleCreateImageReferenceCard,
             onToggleNodeLock: handleToggleNodeLock,
             onSendToBack: handleSendNodeToBack,
@@ -2062,6 +2249,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
     handleCancelEdit,
     handleCommitEdit,
     handleCreateConnectedCalcCard,
+    handleSpawnCalcValueCard,
     handleCreateImageReferenceCard,
     handleOpenInspector,
     handleResizeNode,
@@ -2074,6 +2262,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
     layoutType,
     measuredVersion,
     nodes,
+    edges,
     searchMatches,
     selectedNodeIds,
     visibleNodeIds,
@@ -2671,7 +2860,19 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
 
     try {
       const slug = (activeMap?.name || 'mapa-mental').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      const bgColor = document.documentElement.classList.contains('dark') ? '#08090D' : '#F8FAFC';
+      const isDarkNow = document.documentElement.classList.contains('dark');
+      const bgColor =
+        canvasBgPreset === 'projection'
+          ? isDarkNow
+            ? '#020305'
+            : '#FFFFFF'
+          : canvasBgPreset === 'neutral'
+            ? isDarkNow
+              ? '#0B0C10'
+              : '#F8FAFC'
+            : isDarkNow
+              ? '#08090D'
+              : '#F6F4EE';
       if (!fullMap) {
         const dataUrl = await toPng(canvasWrapperRef.current!, {
           backgroundColor: bgColor,
@@ -2779,15 +2980,13 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
     activeTool === 'card' ||
     activeTool === 'text' ||
     activeTool === 'sticky' ||
-    activeTool === 'frame' ||
-    activeTool === 'calc_card';
+    activeTool === 'frame';
 
   const placementLabel: Record<string, string> = {
     card: 'Card',
     text: 'Texto livre',
     sticky: 'Nota adesiva',
     frame: 'Quadro / Seção',
-    calc_card: 'Card de Cálculo',
   };
 
   const cycleGridStyle = () => {
@@ -3125,7 +3324,13 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
               handleInsertPhotoFile(file, flowPt);
             }
           }}
-          className={`mindmap-canvas flex-1 relative h-full w-full bg-[#F8FAFC] dark:bg-[#08090D] ${
+          className={`mindmap-canvas flex-1 relative h-full w-full ${
+            canvasBgPreset === 'neutral'
+              ? 'mindmap-bg-neutral'
+              : canvasBgPreset === 'projection'
+                ? 'mindmap-bg-projection'
+                : ''
+          } ${
             isDraggingNode ? 'is-dragging-node' : ''
           } ${isSettling ? 'is-settling' : ''} ${
             isPlacementTool || activeTool === 'arrow' ? 'cursor-crosshair' : ''
@@ -3247,14 +3452,25 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
                 });
                 return;
               }
+              if (activeTool === 'sequence') {
+                const flowPt = rfRef.current.screenToFlowPosition({
+                  x: e.clientX,
+                  y: e.clientY,
+                });
+                handleCreateSequence(activeSequenceTemplate, {
+                  x: flowPt.x - 120,
+                  y: flowPt.y - 50,
+                });
+                return;
+              }
               if (activeTool === 'calc_card') {
                 const flowPt = rfRef.current.screenToFlowPosition({
                   x: e.clientX,
                   y: e.clientY,
                 });
                 handlePlaceCalcCard({
-                  x: flowPt.x - 125,
-                  y: flowPt.y - 75,
+                  x: flowPt.x - (activeCalcMode === 'scientific' ? 170 : 125),
+                  y: flowPt.y - (activeCalcMode === 'scientific' ? 210 : 75),
                 });
                 return;
               }
@@ -3285,6 +3501,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
               setSelectedEdgeId(null);
             }}
             defaultViewport={viewport}
+            className={isDarkTheme ? 'dark' : 'light'}
             minZoom={0.2}
             maxZoom={2.5}
             snapToGrid={snapToGrid}
@@ -3293,7 +3510,8 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
             selectionOnDrag={activeTool === 'select'}
             selectionMode={SelectionMode.Partial}
             panOnScroll={false}
-            zoomOnScroll
+            zoomOnScroll={false}
+            zoomOnPinch={false}
             zoomOnDoubleClick={false}
             deleteKeyCode={null}
             multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
@@ -3304,7 +3522,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
                 variant={BackgroundVariant.Lines}
                 gap={WHITEBOARD_GRID_SIZE}
                 lineWidth={0.7}
-                color={isDarkTheme ? 'rgba(255, 255, 255, 0.055)' : 'rgba(15, 23, 42, 0.065)'}
+                color={isDarkTheme ? 'rgba(255, 255, 255, 0.055)' : 'rgba(15, 23, 42, 0.06)'}
               />
             )}
             {gridStyle === 'dots' && (
@@ -3312,7 +3530,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
                 variant={BackgroundVariant.Dots}
                 gap={WHITEBOARD_GRID_SIZE}
                 size={1.25}
-                color={isDarkTheme ? 'rgba(255, 255, 255, 0.16)' : '#CBD5E1'}
+                color={isDarkTheme ? 'rgba(255, 255, 255, 0.16)' : 'rgba(100, 116, 139, 0.28)'}
               />
             )}
             <MiniMap
@@ -3647,15 +3865,28 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
 
             <div className="w-px h-5 bg-slate-200 dark:bg-white/10 mx-1" />
 
-            {/* 6: Sequence */}
+            {/* 6: Sequence (Opens template picker sub-bar) */}
             <button
               type="button"
               data-tool="sequence"
-              onClick={() => handleCreateSequence()}
-              title="Criar Sequência com setas (6) — ou encadear próxima etapa no card selecionado"
-              className="relative p-2 2xl:px-2.5 2xl:py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+              onClick={() => {
+                setActiveTool(activeTool === 'sequence' ? 'select' : 'sequence');
+                setArrowSourceId(null);
+                setShapeDrawPreview(null);
+              }}
+              onDoubleClick={() => handleCreateSequence(activeSequenceTemplate)}
+              title="Modelos de Sequência com setas (6) — escolha entre Linear, Subetapas, Decisão, PDCA ou Funil"
+              className={`relative p-2 2xl:px-2.5 2xl:py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                activeTool === 'sequence'
+                  ? 'bg-[#C99D2E] text-slate-950 shadow-xs'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5'
+              }`}
             >
-              <Workflow className="w-4 h-4 text-[#C99D2E]" />
+              <Workflow
+                className={`w-4 h-4 ${
+                  activeTool === 'sequence' ? 'text-slate-950' : 'text-[#C99D2E]'
+                }`}
+              />
               <span className="hidden 2xl:inline">Sequência</span>
               <span className="absolute bottom-0.5 right-1 2xl:static text-[9px] font-mono opacity-60 leading-none">
                 6
@@ -3745,7 +3976,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
               </span>
             </button>
 
-            {/* C: Connectable Calc Card */}
+            {/* C: Scientific Calculator & Connectable Calc Card */}
             <button
               type="button"
               data-tool="calc_card"
@@ -3755,7 +3986,7 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
                 setShapeDrawPreview(null);
               }}
               onDoubleClick={() => handlePlaceCalcCard()}
-              title="Card de cálculo conectável (C) — ligue cards com setas para simular cenários"
+              title="Calculadora Científica & Card de Cálculo (C) — calcule e transforme em card conectável"
               className={`relative p-2 rounded-lg cursor-pointer transition-colors ${
                 activeTool === 'calc_card'
                   ? 'bg-[#C99D2E] text-slate-950 shadow-xs'
@@ -3865,13 +4096,9 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
                     type="button"
                     data-tool-insert-center
                     onClick={() => {
-                      if (activeTool === 'calc_card') {
-                        handlePlaceCalcCard();
-                      } else {
-                        handlePlaceWhiteboardElement(
-                          activeTool as 'card' | 'text' | 'sticky' | 'frame'
-                        );
-                      }
+                      handlePlaceWhiteboardElement(
+                        activeTool as 'card' | 'text' | 'sticky' | 'frame'
+                      );
                     }}
                     className="px-2 py-0.5 rounded-md bg-[#C99D2E] text-slate-950 font-semibold hover:bg-[#b58a24] whitespace-nowrap cursor-pointer"
                   >
@@ -3923,6 +4150,111 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
                 }}
                 className="text-slate-400 hover:text-white cursor-pointer"
                 title="Cancelar (Esc)"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Sequence Models Template Sub-Bar */}
+          {activeTool === 'sequence' && (
+            <div
+              data-export-ignore="true"
+              data-testid="sequence-mode-bar"
+              className="absolute top-[60px] left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/95 dark:bg-[#14141A]/95 text-white border border-[#C99D2E]/40 shadow-xl text-xs whitespace-nowrap no-print max-w-[95vw] overflow-x-auto"
+            >
+              <span className="text-[11px] font-semibold text-[#F0D078] hidden sm:inline">
+                Sequência:
+              </span>
+              {SEQUENCE_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  data-sequence-template={tpl.id}
+                  onClick={() => setActiveSequenceTemplate(tpl.id)}
+                  onDoubleClick={() => handleCreateSequence(tpl.id)}
+                  title={`${tpl.label} — ${tpl.description}`}
+                  className={`px-2 py-1 rounded-lg font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                    activeSequenceTemplate === tpl.id
+                      ? 'bg-[#C99D2E] text-slate-950'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  {tpl.shortLabel}
+                </button>
+              ))}
+              <div className="w-px h-4 bg-white/15 shrink-0" />
+              <button
+                type="button"
+                data-sequence-insert-center
+                onClick={() => handleCreateSequence(activeSequenceTemplate)}
+                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                title="Inserir modelo de sequência selecionado no centro da lousa (ou clique na lousa)"
+              >
+                Inserir
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTool('select')}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer shrink-0"
+                title="Sair (Esc)"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Calculator Mode Sub-Bar (Scientific Calculator vs Connectable Calc Card) */}
+          {activeTool === 'calc_card' && (
+            <div
+              data-export-ignore="true"
+              data-testid="calc-mode-bar"
+              className="absolute top-[60px] left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900/95 dark:bg-[#14141A]/95 text-white border border-[#C99D2E]/40 shadow-xl text-xs whitespace-nowrap no-print"
+            >
+              <span className="text-[11px] font-semibold text-[#F0D078] hidden sm:inline">
+                Calculadora:
+              </span>
+              <button
+                type="button"
+                data-calc-mode="scientific"
+                onClick={() => setActiveCalcMode('scientific')}
+                title="Calculadora científica completa (aritmética, média, soma, trigonometria, potências) com conversão em card"
+                className={`px-2.5 py-1 rounded-lg font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                  activeCalcMode === 'scientific'
+                    ? 'bg-[#C99D2E] text-slate-950'
+                    : 'text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                Calculadora Científica
+              </button>
+              <button
+                type="button"
+                data-calc-mode="card"
+                onClick={() => setActiveCalcMode('card')}
+                title="Card numérico compacto conectável por setas (V1, V2...)"
+                className={`px-2.5 py-1 rounded-lg font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                  activeCalcMode === 'card'
+                    ? 'bg-[#C99D2E] text-slate-950'
+                    : 'text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                Card de Valor Conectável
+              </button>
+              <div className="w-px h-4 bg-white/15 shrink-0" />
+              <button
+                type="button"
+                data-calc-insert-center
+                onClick={() => handlePlaceCalcCard(undefined, activeCalcMode)}
+                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                title="Inserir no centro da lousa (ou clique onde desejar na lousa)"
+              >
+                Inserir
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTool('select')}
+                className="p-1 text-slate-400 hover:text-white cursor-pointer shrink-0"
+                title="Sair (Esc)"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -4228,11 +4560,41 @@ const MindMapWorkspace: React.FC<MindMapModuleProps> = ({ companyId }) => {
             </div>
           )}
 
-          {/* Discreet Bottom-Right Zoom & Fit Controls */}
+          {/* Discreet Bottom-Right Canvas Background Preset, Zoom & Fit Controls */}
           <div
             data-export-ignore="true"
             className="absolute bottom-4 right-4 z-30 flex items-center gap-1 px-2 py-1 rounded-xl bg-white/95 dark:bg-[#14141A]/95 border border-slate-200 dark:border-white/10 shadow-md text-xs no-print"
           >
+            <div
+              role="group"
+              aria-label="Estilo de fundo do mapa mental"
+              className="hidden sm:inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-200/80 dark:border-white/10"
+            >
+              {(
+                [
+                  { id: 'executive', label: 'Degradê', title: 'Degradê Executivo (adapta ao tema claro/escuro)' },
+                  { id: 'neutral', label: 'Neutro', title: 'Fundo Neutro minimalista' },
+                  { id: 'projection', label: 'Projeção', title: 'Alto Contraste para projetor ou TV' },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setCanvasBgPreset(preset.id)}
+                  aria-pressed={canvasBgPreset === preset.id}
+                  title={preset.title}
+                  data-testid={`mindmap-bg-${preset.id}`}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
+                    canvasBgPreset === preset.id
+                      ? 'bg-white dark:bg-[#C99D2E] text-slate-900 dark:text-slate-950 shadow-2xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+            <div className="hidden sm:block w-px h-4 bg-slate-200 dark:bg-white/10 mx-0.5" />
             <button
               type="button"
               onClick={() => rf.zoomOut({ duration: 180 })}

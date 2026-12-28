@@ -299,6 +299,12 @@ function tokenizeFormula(src: string): Token[] {
       continue;
     }
 
+    if (ch === 'π') {
+      tokens.push({ type: 'IDENT', value: 'PI' });
+      i++;
+      continue;
+    }
+
     // Identifier, cell reference, or range (e.g., A1, B2:B5, SOMA, V1)
     if (/[A-Za-zÀ-ÿ_]/.test(ch)) {
       let id = '';
@@ -334,10 +340,14 @@ interface ParsedExprResult {
 export function evaluateFormulaExpression(
   formulaRaw: string,
   resolveRef: (ident: string) => number | null,
-  resolveRange?: (startRef: string, endRef: string) => number[]
+  resolveRange?: (startRef: string, endRef: string) => number[],
+  options?: { angleMode?: 'deg' | 'rad' }
 ): { value: number | null; error?: string; referencedRefs: string[] } {
   const cleaned = formulaRaw.trim().replace(/^=/, '').trim();
   if (!cleaned) return { value: null, referencedRefs: [] };
+  const angleMode = options?.angleMode || 'deg';
+  const toRad = (v: number) => (angleMode === 'deg' ? (v * Math.PI) / 180 : v);
+  const fromRad = (v: number) => (angleMode === 'deg' ? (v * 180) / Math.PI : v);
 
   const referencedSet = new Set<string>();
   let tokens: Token[];
@@ -516,6 +526,80 @@ export function evaluateFormulaExpression(
       if (Math.abs(rev) < 1e-12) throw new FormulaEvalError('#DIV/0!');
       return { value: (rev - cost) / rev };
     }
+    if (normalized === 'SQRT' || normalized === 'RAIZ') {
+      const v = argValues[0] ?? 0;
+      if (v < 0) throw new FormulaEvalError('#DOM!');
+      return { value: Math.sqrt(v) };
+    }
+    if (normalized === 'SIN' || normalized === 'SEN') {
+      return { value: Math.sin(toRad(argValues[0] ?? 0)) };
+    }
+    if (normalized === 'COS') {
+      return { value: Math.cos(toRad(argValues[0] ?? 0)) };
+    }
+    if (normalized === 'TAN' || normalized === 'TG') {
+      const rad = toRad(argValues[0] ?? 0);
+      if (Math.abs(Math.cos(rad)) < 1e-12) throw new FormulaEvalError('#DIV/0!');
+      return { value: Math.tan(rad) };
+    }
+    if (normalized === 'ASIN' || normalized === 'ASEN') {
+      const v = argValues[0] ?? 0;
+      if (v < -1 || v > 1) throw new FormulaEvalError('#DOM!');
+      return { value: fromRad(Math.asin(v)) };
+    }
+    if (normalized === 'ACOS') {
+      const v = argValues[0] ?? 0;
+      if (v < -1 || v > 1) throw new FormulaEvalError('#DOM!');
+      return { value: fromRad(Math.acos(v)) };
+    }
+    if (normalized === 'ATAN' || normalized === 'ATG') {
+      return { value: fromRad(Math.atan(argValues[0] ?? 0)) };
+    }
+    if (normalized === 'LOG' || normalized === 'LOG10') {
+      const v = argValues[0] ?? 0;
+      if (v <= 0) throw new FormulaEvalError('#DOM!');
+      return { value: Math.log10(v) };
+    }
+    if (normalized === 'LN') {
+      const v = argValues[0] ?? 0;
+      if (v <= 0) throw new FormulaEvalError('#DOM!');
+      return { value: Math.log(v) };
+    }
+    if (normalized === 'EXP') {
+      return { value: Math.exp(argValues[0] ?? 0) };
+    }
+    if (normalized === 'POW' || normalized === 'POT') {
+      return { value: Math.pow(rawArgs[0]?.[0] ?? 0, rawArgs[1]?.[0] ?? 1) };
+    }
+    if (normalized === 'FAT' || normalized === 'FACT') {
+      const n = Math.round(argValues[0] ?? 0);
+      if (n < 0 || n > 170) throw new FormulaEvalError('#DOM!');
+      let acc = 1;
+      for (let k = 2; k <= n; k++) acc *= k;
+      return { value: acc };
+    }
+    if (normalized === 'MEDIANA' || normalized === 'MEDIAN') {
+      if (argValues.length === 0) return { value: 0 };
+      const sorted = [...argValues].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return {
+        value:
+          sorted.length % 2 !== 0
+            ? sorted[mid]
+            : (sorted[mid - 1] + sorted[mid]) / 2,
+      };
+    }
+    if (normalized === 'DESVPAD' || normalized === 'STDEV') {
+      if (argValues.length < 2) return { value: 0 };
+      const mean = argValues.reduce((a, b) => a + b, 0) / argValues.length;
+      const variance =
+        argValues.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) /
+        (argValues.length - 1);
+      return { value: Math.sqrt(variance) };
+    }
+    if (normalized === 'CONT' || normalized === 'COUNT') {
+      return { value: argValues.length };
+    }
 
     throw new FormulaEvalError('#ERRO!');
   };
@@ -544,11 +628,18 @@ export function evaluateFormulaExpression(
       if (peek()?.type === 'LPAREN') {
         return parseFunctionCall(tok.value);
       }
-      referencedSet.add(tok.value);
+      if (tok.value === 'PI') {
+        return { value: Math.PI };
+      }
       const resolved = resolveRef(tok.value);
       if (resolved === null || !Number.isFinite(resolved)) {
+        if (tok.value === 'E') {
+          return { value: Math.E };
+        }
+        referencedSet.add(tok.value);
         throw new FormulaEvalError('#REF!');
       }
+      referencedSet.add(tok.value);
       return { value: resolved };
     }
 
@@ -568,6 +659,46 @@ export function evaluateFormulaExpression(
     const code = err instanceof FormulaEvalError ? err.code : '#ERRO!';
     return { value: null, error: code, referencedRefs: Array.from(referencedSet) };
   }
+}
+
+/**
+ * Evaluates a free-form scientific calculator expression (e.g., "MEDIA(120; 150; 180)",
+ * "sin(30) + sqrt(16)", "(1500 + 250) * 12%", "2^8", "FAT(5)").
+ * Auto-balances trailing open parentheses for fast keypad entry.
+ */
+export function evaluateScientificExpression(
+  exprRaw: string,
+  angleMode: 'deg' | 'rad' = 'deg',
+  externalVars: Record<string, number> = {}
+): { value: number | null; error?: string } {
+  let expr = exprRaw.trim();
+  if (!expr) return { value: null };
+
+  // Auto-close unmatched opening parentheses so "MEDIA(10;20;30" evaluates smoothly
+  let depth = 0;
+  for (const ch of expr) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+  }
+  if (depth > 0) {
+    expr = expr + ')'.repeat(depth);
+  }
+
+  const out = evaluateFormulaExpression(
+    expr,
+    (ident) => {
+      const up = ident.toUpperCase();
+      return up in externalVars ? externalVars[up] : null;
+    },
+    undefined,
+    { angleMode }
+  );
+
+  if (out.error) return { value: null, error: out.error };
+  if (out.value === null) return { value: null };
+  // Clean floating point noise like sin(30°) = 0.49999999999999994 -> 0.5
+  const cleanedVal = Math.abs(out.value) < 1e-12 ? 0 : Number(out.value.toPrecision(12));
+  return { value: cleanedVal };
 }
 
 // ---------- Mini-Spreadsheet Evaluation ----------

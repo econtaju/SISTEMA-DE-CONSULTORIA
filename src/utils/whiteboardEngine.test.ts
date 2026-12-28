@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { MindMapEdge, MindMapNode } from '../types';
 import {
+  SEQUENCE_TEMPLATES,
   applyHybridMindMapLayout,
   buildToggleLockPatch,
   computeDrawnShapeRect,
@@ -9,6 +10,7 @@ import {
   computeResizedDimensions,
   createNextSequenceStep,
   createSequenceChain,
+  createSequenceTemplate,
   createWhiteboardNode,
   isFrameNode,
   isWhiteboardNode,
@@ -21,6 +23,7 @@ import {
   snapPositionToGrid,
   validateImageSource,
 } from './whiteboardEngine';
+import { getCollapsibleDescendantIds, getVisibleNodeIds } from './mindMapLayout';
 
 test('snapPositionToGrid aligns coordinates cleanly to 20px increments when enabled', () => {
   assert.deepEqual(snapPositionToGrid({ x: 113, y: 89 }, 20, true), { x: 120, y: 80 });
@@ -200,5 +203,45 @@ test('frame layering and lock patch keep locked sections behind foreground cards
 
   const unlockPatch = buildToggleLockPatch(lockedFrame);
   assert.deepEqual(unlockPatch, { locked: false });
+});
+
+test('createSequenceTemplate generates all 6 sequence models and supports collapsing sequential cards', () => {
+  assert.equal(SEQUENCE_TEMPLATES.length, 6);
+
+  // Linear 5
+  const lin5 = createSequenceTemplate('linear_5', { x: 0, y: 0 });
+  assert.equal(lin5.nodes.length, 5);
+  assert.equal(lin5.edges.length, 4);
+
+  // Steps with substeps (3 main + 6 substeps = 9 nodes)
+  const subTpl = createSequenceTemplate('steps_substeps', { x: 0, y: 0 });
+  assert.equal(subTpl.nodes.length, 9);
+  const firstMain = subTpl.nodes[0];
+  const descendantsOfFirst = getCollapsibleDescendantIds(subTpl.nodes, subTpl.edges, firstMain.id);
+  assert.equal(descendantsOfFirst.size, 8);
+
+  // Collapsing first main step hides downstream sequence & substeps while keeping itself visible
+  const collapsedNodes = subTpl.nodes.map((n) =>
+    n.id === firstMain.id ? { ...n, collapsed: true } : n
+  );
+  const visible = getVisibleNodeIds(collapsedNodes, subTpl.edges);
+  assert.equal(visible.has(firstMain.id), true);
+  assert.equal(visible.size, 1);
+
+  // Decision flow has Sim / Não labels
+  const dec = createSequenceTemplate('decision_flow', { x: 0, y: 0 });
+  assert.equal(dec.nodes.length, 4);
+  assert.ok(dec.edges.some((e) => e.label === 'Sim'));
+  assert.ok(dec.edges.some((e) => e.label === 'Não'));
+
+  // PDCA cycle collapses safely without hiding root
+  const pdca = createSequenceTemplate('pdca_cycle', { x: 0, y: 0 });
+  assert.equal(pdca.nodes.length, 4);
+  const pdcaCollapsed = pdca.nodes.map((n, idx) =>
+    idx === 0 ? { ...n, collapsed: true } : n
+  );
+  const pdcaVisible = getVisibleNodeIds(pdcaCollapsed, pdca.edges);
+  assert.equal(pdcaVisible.has(pdca.nodes[0].id), true);
+  assert.equal(pdcaVisible.size, 1);
 });
 

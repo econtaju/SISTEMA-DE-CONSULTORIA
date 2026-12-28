@@ -11,6 +11,7 @@ import {
 import type {
   CalcCardData,
   CalcCardOperation,
+  CalcFormat,
   CompanyIndicatorSnapshot,
   MindMapNode,
 } from '../../types';
@@ -20,6 +21,7 @@ import {
   parseLocalizedNumber,
   type EvaluatedCalcCard,
 } from '../../utils/calcEngine';
+import { ScientificCalculatorView } from './ScientificCalculatorView';
 
 interface CalcCardNodeViewProps {
   node: MindMapNode;
@@ -28,6 +30,12 @@ interface CalcCardNodeViewProps {
   indicatorSnapshots: CompanyIndicatorSnapshot[];
   onUpdateNode: (id: string, patch: Partial<MindMapNode>) => void;
   onCreateConnectedCalcCard: (sourceId: string) => void;
+  onSpawnCalcValueCard?: (
+    sourceId: string,
+    value: number,
+    label: string,
+    format: Exclude<CalcFormat, 'auto' | 'text'>
+  ) => void;
 }
 
 const OP_BUTTONS: { id: CalcCardOperation; label: string; title: string }[] = [
@@ -47,7 +55,19 @@ export const CalcCardNodeView: React.FC<CalcCardNodeViewProps> = ({
   indicatorSnapshots,
   onUpdateNode,
   onCreateConnectedCalcCard,
+  onSpawnCalcValueCard,
 }) => {
+  if (node.calcData?.mode === 'scientific') {
+    return (
+      <ScientificCalculatorView
+        node={node}
+        selected={selected}
+        onUpdateNode={onUpdateNode}
+        onSpawnValueCard={onSpawnCalcValueCard}
+      />
+    );
+  }
+
   const data: CalcCardData = node.calcData || {
     code: 'V1',
     value: 0,

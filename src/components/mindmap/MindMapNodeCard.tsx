@@ -13,6 +13,7 @@ import {
   Layers,
   Link2,
   Lock,
+  Minus,
   MoreHorizontal,
   Package,
   Plus,
@@ -24,7 +25,7 @@ import {
   Unlock,
   Users,
 } from 'lucide-react';
-import type { CompanyIndicatorSnapshot, ImagePinAnnotation, MindMapNode } from '../../types';
+import type { CalcFormat, CompanyIndicatorSnapshot, ImagePinAnnotation, MindMapNode } from '../../types';
 import type { EvaluatedCalcCard, EvaluatedCell } from '../../utils/calcEngine';
 import type { ResolvedImageRef } from '../../utils/imageAnnotationEngine';
 import {
@@ -61,6 +62,12 @@ export interface MindMapFlowNodeData extends Record<string, unknown> {
   onResizeNode: (id: string, width: number, height: number) => void;
   onUpdateNode?: (id: string, patch: Partial<MindMapNode>) => void;
   onCreateConnectedCalcCard?: (sourceId: string) => void;
+  onSpawnCalcValueCard?: (
+    sourceId: string,
+    value: number,
+    label: string,
+    format: Exclude<CalcFormat, 'auto' | 'text'>
+  ) => void;
   onCreateImageReferenceCard?: (imageNodeId: string, pin?: ImagePinAnnotation) => void;
   onToggleNodeLock?: (id: string) => void;
   onSendToBack?: (id: string) => void;
@@ -141,6 +148,7 @@ export const MindMapNodeCard = memo(
       referencedImages,
       onUpdateNode,
       onCreateConnectedCalcCard,
+      onSpawnCalcValueCard,
       onCreateImageReferenceCard,
       onToggleNodeLock,
       onSendToBack,
@@ -279,6 +287,7 @@ export const MindMapNodeCard = memo(
         inputCount: 0,
         inputSummaries: [],
       };
+      const isScientific = node.calcData?.mode === 'scientific';
       return (
         <div
           data-node-id={id}
@@ -286,7 +295,7 @@ export const MindMapNodeCard = memo(
           data-calc-code={fallbackEval.code}
           data-node-focused={isFocused ? 'true' : 'false'}
           style={{
-            width: `${node.width || 250}px`,
+            width: `${node.width || (isScientific ? 340 : 250)}px`,
           }}
           className={`group relative rounded-xl transition-shadow duration-150 ${
             isArrowSource
@@ -298,8 +307,8 @@ export const MindMapNodeCard = memo(
         >
           <NodeResizer
             isVisible={Boolean(selected)}
-            minWidth={220}
-            minHeight={120}
+            minWidth={isScientific ? 320 : 220}
+            minHeight={isScientific ? 360 : 120}
             lineClassName="!border-[#C99D2E]"
             handleClassName="!w-2.5 !h-2.5 !bg-white dark:!bg-slate-900 !border-2 !border-[#C99D2E] !rounded-xs"
             onResizeEnd={(_ev, params) => {
@@ -342,6 +351,9 @@ export const MindMapNodeCard = memo(
             indicatorSnapshots={indicatorSnapshots || []}
             onUpdateNode={(nodeId, patch) => onUpdateNode?.(nodeId, patch)}
             onCreateConnectedCalcCard={(srcId) => onCreateConnectedCalcCard?.(srcId)}
+            onSpawnCalcValueCard={(srcId, val, lbl, fmt) =>
+              onSpawnCalcValueCard?.(srcId, val, lbl, fmt)
+            }
           />
         </div>
       );
@@ -539,7 +551,8 @@ export const MindMapNodeCard = memo(
           width: `${node.width || 160}px`,
           height: `${node.height || 160}px`,
         }
-      : {
+      : ({
+          '--node-accent': accent,
           backgroundColor: customBg,
           color: customText,
           borderWidth: borderWidthCss,
@@ -559,7 +572,7 @@ export const MindMapNodeCard = memo(
             ? '220px'
             : '170px',
           maxWidth: node.width ? undefined : isFrame ? '720px' : '360px',
-        };
+        } as React.CSSProperties);
 
     const metaParts: string[] = [];
     if (node.perspective) metaParts.push(node.perspective);
@@ -594,17 +607,13 @@ export const MindMapNodeCard = memo(
         onDoubleClick={(e) => {
           if (isEditing || isLockedFrame) return;
           e.stopPropagation();
-          if (isWhiteboard) {
-            onStartEdit(id);
-          } else {
-            onFocusNode(id);
-          }
+          onStartEdit(id);
         }}
         className={`group relative h-full transition-shadow duration-150 ${
           isLockedFrame ? 'pointer-events-none select-none' : ''
         } ${
           isGeometricShape ? 'flex items-center justify-center' : shapeClass
-        } ${!customBg && !isGeometricShape ? 'bg-white dark:bg-[#111116]' : ''} ${
+        } ${!customBg && !isGeometricShape ? 'mindmap-node-surface' : ''} ${
           !customText ? 'text-slate-900 dark:text-slate-100' : ''
         } ${isTextOnly && !selected ? 'hover:ring-1 hover:ring-slate-400/50' : ''} ${
           isArrowSource
@@ -875,7 +884,7 @@ export const MindMapNodeCard = memo(
           </div>
         )}
 
-        {/* Mind Map quick "+" child/sibling triggers (hidden for pure frames/text/photos to keep whiteboard clean) */}
+        {/* Mind Map quick "+" child/sibling triggers + visible collapse/minimize button */}
         {!isEditing && !isWhiteboard && (
           <button
             type="button"
@@ -893,6 +902,31 @@ export const MindMapNodeCard = memo(
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {/* Direct Minimize / Expand toggle on Mind Map cards with children */}
+        {!isEditing && !isWhiteboard && childCount > 0 && !node.collapsed && (
+          <button
+            type="button"
+            tabIndex={-1}
+            title="Minimizar / recolher cards filhos"
+            aria-label="Minimizar cards filhos"
+            data-action="toggle-collapse"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse(id);
+            }}
+            className={`nodrag nopan absolute ${
+              growthDirection === 'left'
+                ? '-left-2.5 -bottom-2.5'
+                : '-right-2.5 -bottom-2.5'
+            } w-5 h-5 rounded-full bg-slate-700 hover:bg-slate-900 dark:bg-slate-600 dark:hover:bg-slate-500 text-white border border-white dark:border-slate-900 shadow-sm flex items-center justify-center transition-all cursor-pointer z-30 ${
+              selected ? 'opacity-100 scale-100' : 'opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100'
+            }`}
+          >
+            <Minus className="w-3 h-3" />
           </button>
         )}
 
@@ -916,7 +950,7 @@ export const MindMapNodeCard = memo(
           </button>
         )}
 
-        {/* Whiteboard Sequence Quick "+ Próxima etapa" Button */}
+        {/* Whiteboard Sequence Quick "+ Próxima etapa" & Minimize Buttons */}
         {!isEditing && isSequenceStep && (
           <button
             type="button"
@@ -934,6 +968,26 @@ export const MindMapNodeCard = memo(
             }`}
           >
             <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        )}
+
+        {!isEditing && isSequenceStep && childCount > 0 && !node.collapsed && (
+          <button
+            type="button"
+            tabIndex={-1}
+            title="Minimizar / recolher cards sequenciais a partir desta etapa"
+            aria-label="Minimizar cards sequenciais"
+            data-action="toggle-collapse"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse(id);
+            }}
+            className={`nodrag nopan absolute -right-2.5 -bottom-2.5 w-5 h-5 rounded-full bg-slate-700 hover:bg-slate-900 dark:bg-slate-600 dark:hover:bg-slate-500 text-white border border-white dark:border-slate-900 shadow-sm flex items-center justify-center transition-all cursor-pointer z-30 ${
+              selected ? 'opacity-100 scale-100' : 'opacity-75 group-hover:opacity-100 group-hover:scale-100'
+            }`}
+          >
+            <Minus className="w-3 h-3" />
           </button>
         )}
 
@@ -1132,14 +1186,17 @@ export const MindMapNodeCard = memo(
         {node.collapsed && hiddenChildCount > 0 && (
           <button
             type="button"
+            data-action="expand-collapsed"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               onToggleCollapse(id);
             }}
-            className="nodrag nopan absolute -right-3 -bottom-2.5 px-1.5 py-0.5 rounded-full bg-slate-800 text-white text-[10px] font-bold shadow cursor-pointer"
-            title="Expandir tópicos recolhidos"
+            className="nodrag nopan absolute -right-3 -bottom-2.5 px-2 py-0.5 rounded-full bg-[#C99D2E] hover:bg-[#b58a24] text-slate-950 text-[10px] font-bold shadow-md flex items-center gap-0.5 cursor-pointer z-30"
+            title="Expandir cards minimizados"
           >
-            +{hiddenChildCount}
+            <ChevronRight className="w-3 h-3" />
+            <span>+{hiddenChildCount}</span>
           </button>
         )}
       </div>

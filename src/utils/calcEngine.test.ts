@@ -5,6 +5,7 @@ import {
   createSheetTemplateData,
   evaluateCalcBoard,
   evaluateFormulaExpression,
+  evaluateScientificExpression,
   evaluateSheet,
   formatCalcValue,
   mutateSheetStructure,
@@ -192,4 +193,19 @@ test('evaluateCalcBoard propagates connected calc_cards topologically, feeds she
   const cycBoard = evaluateCalcBoard(cycNodes, edges);
   assert.equal(cycBoard.calcCards['c1'].error, '#CICLO!');
   assert.equal(cycBoard.calcCards['c3'].error, '#CICLO!');
+});
+
+test('evaluateScientificExpression computes scientific, trig, factorial, and statistical functions accurately', () => {
+  assert.equal(evaluateScientificExpression('MEDIA(10; 20; 30)').value, 20);
+  // Auto-balances unclosed parentheses for keypad entry
+  assert.equal(evaluateScientificExpression('MEDIA(100; 200; 300').value, 200);
+  assert.equal(evaluateScientificExpression('SOMA(15; 25; 60)').value, 100);
+  assert.equal(evaluateScientificExpression('SQRT(144) + 2^3').value, 20);
+  assert.equal(evaluateScientificExpression('FAT(5)').value, 120);
+  assert.equal(evaluateScientificExpression('LOG(1000)').value, 3);
+  assert.equal(evaluateScientificExpression('SIN(30)', 'deg').value, 0.5);
+  assert.equal(evaluateScientificExpression('COS(0)', 'rad').value, 1);
+  assert.equal(evaluateScientificExpression('MEDIANA(10; 50; 20; 40)').value, 30);
+  assert.ok(Math.abs((evaluateScientificExpression('π * 2').value ?? 0) - Math.PI * 2) < 1e-9);
+  assert.equal(evaluateScientificExpression('SQRT(-4)').error, '#DOM!');
 });
